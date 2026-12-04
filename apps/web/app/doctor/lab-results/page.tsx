@@ -134,11 +134,22 @@ export default function DoctorLabResultsPage() {
 
   const activeResults: LabRow[] = orders.map((o) => {
     const hasAbnormal = o.results?.some((r) => r.isAbnormal);
-    const isCompleted = o.status === 'COMPLETED';
+    const isCompleted =
+      o.status === 'VERIFIED' ||
+      o.status === 'RESULTED' ||
+      o.status === 'COMPLETED';
     const status: LabStatus = hasAbnormal ? 'Abnormal' : isCompleted ? 'Completed' : 'Pending';
     const firstResult = o.results?.[0];
-    const testName = firstResult?.testName || o.samples?.[0]?.sampleType || 'General Lab Order';
-    const department = firstResult?.testCategory || 'General Laboratory';
+    const firstRequested = o.requestedTests?.[0];
+    const testName =
+      firstResult?.testName ||
+      firstRequested?.testName ||
+      o.samples?.[0]?.sampleType ||
+      'General Lab Order';
+    const department =
+      firstResult?.testCategory ||
+      firstRequested?.testCategory ||
+      'General Laboratory';
     const resultText = o.results?.length
       ? o.results.map((r) => `${r.testName}: ${r.value} ${r.unit || ''}`.trim()).join('\n')
       : 'Pending Processing';

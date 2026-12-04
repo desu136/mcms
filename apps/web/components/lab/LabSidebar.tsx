@@ -17,7 +17,7 @@ import {
   ChevronRight,
   HeartPulse,
 } from 'lucide-react';
-import { CURRENT_LAB_TECH } from './labMockData';
+import { useAuth } from '../../lib/auth/auth-context';
 
 interface LabSidebarProps {
   isCollapsed: boolean;
@@ -34,7 +34,7 @@ const navItems = [
   { href: '/lab/patients', label: 'Patient Lookup', icon: Users },
   { href: '/lab/inventory', label: 'Inventory', icon: CalendarDays },
   { href: '/lab/reports', label: 'Reports', icon: FileBarChart2 },
-  { href: '/lab/messages', label: 'Messages', icon: MessageSquare, badge: 3 },
+  { href: '/lab/messages', label: 'Messages', icon: MessageSquare },
   { href: '/lab/profile', label: 'Profile & Settings', icon: Settings },
 ];
 
@@ -45,6 +45,10 @@ export default function LabSidebar({
   onCloseMobile,
 }: LabSidebarProps) {
   const pathname = usePathname();
+  const { user } = useAuth();
+
+  const techName = user?.displayName || user?.email || 'Lab Technician';
+  const techRole = user?.staffProfile?.jobTitle || 'Laboratory Technologist';
 
   return (
     <>
@@ -101,6 +105,7 @@ export default function LabSidebar({
               <Link
                 key={item.label}
                 href={item.href}
+                onClick={onCloseMobile}
                 className={`flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all group ${
                   isActive
                     ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25 font-bold'
@@ -116,11 +121,6 @@ export default function LabSidebar({
                 {!isCollapsed && (
                   <span className="flex-1 truncate tracking-tight">{item.label}</span>
                 )}
-                {!isCollapsed && item.badge && (
-                  <span className="px-2 py-0.5 text-[11px] font-extrabold rounded-full bg-rose-500 text-white shrink-0">
-                    {item.badge}
-                  </span>
-                )}
               </Link>
             );
           })}
@@ -128,7 +128,8 @@ export default function LabSidebar({
 
         {/* Bottom Profile Widget */}
         <div className="p-3 border-t border-slate-800/80 shrink-0">
-          <div
+          <Link
+            href="/lab/profile"
             className={`flex items-center gap-3 p-2.5 rounded-xl bg-slate-800/70 border border-slate-700/60 shadow-inner hover:border-slate-600 transition-colors ${
               isCollapsed ? 'justify-center' : ''
             }`}
@@ -139,10 +140,10 @@ export default function LabSidebar({
             {!isCollapsed && (
               <div className="flex-1 min-w-0">
                 <div className="text-xs font-extrabold text-white truncate tracking-tight">
-                  {CURRENT_LAB_TECH.name}
+                  {techName}
                 </div>
                 <div className="text-[10px] text-slate-400 truncate font-medium">
-                  {CURRENT_LAB_TECH.role}
+                  {techRole}
                 </div>
                 <div className="flex items-center gap-1.5 mt-0.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse" />
@@ -150,7 +151,7 @@ export default function LabSidebar({
                 </div>
               </div>
             )}
-          </div>
+          </Link>
         </div>
       </aside>
     </>

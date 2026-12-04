@@ -1,881 +1,449 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  User,
   Users,
-  Calendar,
-  Plus,
-  Clock,
-  CheckCircle2,
   Search,
-  Eye,
-  ChevronLeft,
-  ChevronRight,
   Phone,
   Mail,
   MapPin,
   Printer,
-  ShieldCheck,
-  FileText,
-  X,
-  Barcode,
-  History,
-  Building2,
+  ShieldAlert,
   FlaskConical,
-  TestTube2,
-  BarChart2,
-  ClipboardList,
-  Camera,
+  RefreshCw,
+  Loader2,
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+  X,
+  ArrowRight,
+  UserCheck,
 } from 'lucide-react';
+import type { PatientDTO, LabOrderDTO } from '@mcms/contracts';
 import { useAuth } from '../../auth/AuthContext';
 import { fetchPatients } from '../../api/patients';
 import { fetchLabOrders } from '../../api/clinical';
-import type { PatientDTO } from '@mcms/contracts';
-import type { LabOrderDTO } from '@mcms/contracts/clinical';
+import { LabPageShell } from '../../components/lab/LabPageShell';
+import { LabStatCard } from '../../components/lab/LabStatCard';
+import { LabReportModal } from '../../components/lab/LabReportModal';
 import {
-  PRIMARY_PATIENT,
-  PatientRecord,
-  PatientOrderedTest,
-} from '../../components/lab/patientLookupMockData';
+  calculateAge,
+  formatGender,
+  formatLabDateTime,
+  formatShortDate,
+  getOrderPrimaryTest,
+  getOrderDepartment,
+  getErrorMessage,
+} from '../../components/lab/labHelpers';
 
-function mapPatientDTO(p: PatientDTO, orders: LabOrderDTO[]): PatientRecord {
-  const patientOrders = orders.filter((o) => o.patientId === p.id || o.patientPid === p.pid);
-  const orderedTests: PatientOrderedTest[] = patientOrders.map((o, idx) => ({
-    num: idx + 1,
-    testName: o.samples[0]?.sampleType ?? 'Lab Test',
-    sampleType: 'Blood',
-    orderedDate: new Date(o.orderedAt).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
-    status: (o.status === 'COMPLETED' ? 'Completed' : o.status === 'IN_PROGRESS' || o.status === 'PROCESSING' ? 'Processing' : 'Pending') as PatientOrderedTest['status'],
-    hasResult: o.results.length > 0,
-    ...(o.results[0] ? { resultSummary: `${o.results[0].testName}: ${o.results[0].value} ${o.results[0].unit ?? ''}` } : {}),
-  }));
-
-  const birthDate = p.dateOfBirth ? new Date(p.dateOfBirth) : null;
-  const age = birthDate && !isNaN(birthDate.getTime()) ? Math.floor((Date.now() - birthDate.getTime()) / (365.25 * 24 * 3600 * 1000)) : 30;
-
-  const totalTests = orderedTests.length;
-  const completed = orderedTests.filter((t) => t.status === 'Completed').length;
-  const pending = orderedTests.filter((t) => t.status === 'Pending').length;
-  const abnormal = patientOrders.filter((o) => o.results.some((r) => r.isAbnormal)).length;
-
-  return {
-    id: p.id,
-    patientId: p.pid,
-    name: p.fullName || `${p.firstName} ${p.lastName}`.trim(),
-    status: (p.status === 'ACTIVE' ? 'Active' : 'Outpatient') as PatientRecord['status'],
-    gender: (p.gender?.toUpperCase() === 'MALE' ? 'Male' : 'Female') as PatientRecord['gender'],
-    dob: p.dateOfBirth ? new Date(p.dateOfBirth).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : '—',
-    age,
-    phone: p.phoneNumber || '—',
-    email: p.email || '—',
-    address: p.address || '—',
-    avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(p.fullName || p.firstName)}&background=3b82f6&color=fff&size=64`,
-    bloodGroup: 'O+',
-    emergencyContact: 'Family Member',
-    allergies: 'None recorded',
-    currentVisit: {
-      visitId: `VST-${p.id.slice(-4).toUpperCase()}`,
-      department: 'Outpatient Clinic',
-      admitted: 'Today',
-      room: 'OPD-102',
-      attendingDoctor: 'Attending Doctor',
-    },
-    stats: {
-      totalTests,
-      completed,
-      completedPct: totalTests > 0 ? `${Math.round((completed / totalTests) * 100)}%` : '0%',
-      pending,
-      pendingChange: `${pending} active`,
-      abnormal,
-      abnormalChange: `${abnormal} flagged`,
-    },
-    orderedTests,
-    recentTests: orderedTests.slice(0, 5).map((t) => ({
-      name: t.testName,
-      status: t.status,
-      time: t.orderedDate,
-    })),
-    history: patientOrders.flatMap((o) =>
-      o.results.map((r) => ({
-        date: new Date(r.performedAt).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
-        testName: r.testName,
-        resultStatus: r.isAbnormal ? 'Abnormal' : 'Normal',
-        ...(r.isAbnormal ? { isAbnormal: true } : {}),
-      }))
-    ),
-  };
+export interface PatientsPageProps {
+  initialPatientId?: string | undefined;
+  onNavigateTab?: (tab: string, opts?: { orderId?: string; patientId?: string }) => void;
 }
 
-type ActiveTab = 'ordered' | 'results' | 'history' | 'specimen';
+export function PatientsPage({ initialPatientId, onNavigateTab }: PatientsPageProps) {
+  const { accessToken, user } = useAuth();
+  const [patients, setPatients] = useState<PatientDTO[]>([]);
+  const [orders, setOrders] = useState<LabOrderDTO[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-export function PatientsPage() {
-  const { accessToken } = useAuth();
-  const [patientList, setPatientList] = useState<PatientRecord[]>([]);
-  const [patient, setPatient] = useState<PatientRecord>(PRIMARY_PATIENT);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchBy, setSearchBy] = useState('Name');
-  const [department, setDepartment] = useState('All Departments');
-  const [status, setStatus] = useState('All Statuses');
-  const [calendarDate, setCalendarDate] = useState('Oct 19, 2026');
-  const [activeTab, setActiveTab] = useState<ActiveTab>('ordered');
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [viewingTestResult, setViewingTestResult] = useState<PatientOrderedTest | null>(null);
-  const [isSearchModalOpen, setIsSearchModalOpen] = useState(false);
+  const [selectedPatientId, setSelectedPatientId] = useState<string | null>(initialPatientId || null);
+  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [reportOrder, setReportOrder] = useState<LabOrderDTO | null>(null);
 
-  const loadPatients = useCallback(async () => {
+  const loadData = useCallback(async () => {
+    if (!accessToken) return;
+    setLoading(true);
+    setError(null);
     try {
-      const [pts, orders] = await Promise.all([
-        fetchPatients(accessToken, { limit: 50 }),
+      const [patRes, ordRes] = await Promise.all([
+        fetchPatients(accessToken, { limit: 100 }),
         fetchLabOrders(accessToken),
       ]);
-      const mapped = pts.data.map((p) => mapPatientDTO(p, orders));
-      setPatientList(mapped);
-      if (mapped.length > 0) {
-        setPatient(mapped[0]!);
-        setSearchQuery(mapped[0]!.name);
-      }
-    } catch {
-      // keep fallback
+      const pList = Array.isArray(patRes?.data) ? patRes.data : [];
+      const oList = Array.isArray(ordRes) ? ordRes : [];
+      setPatients(pList);
+      setOrders(oList);
+      setSelectedPatientId((prev) => {
+        if (initialPatientId && pList.some((p) => p.id === initialPatientId)) return initialPatientId;
+        if (prev && pList.some((p) => p.id === prev)) return prev;
+        return pList[0]?.id || null;
+      });
+    } catch (err) {
+      setError(getErrorMessage(err, 'Failed to load patient laboratory directory.'));
+    } finally {
+      setLoading(false);
     }
-  }, [accessToken]);
+  }, [accessToken, initialPatientId]);
 
   useEffect(() => {
-    void loadPatients();
-  }, [loadPatients]);
+    void loadData();
+  }, [loadData]);
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
-  };
+  useEffect(() => {
+    if (initialPatientId) setSelectedPatientId(initialPatientId);
+  }, [initialPatientId]);
 
-  const handleSearch = () => {
+  const filteredPatients = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const source = patientList.length > 0 ? patientList : [PRIMARY_PATIENT];
-    const found = source.find(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.patientId.toLowerCase().includes(q) ||
-        p.phone.includes(q)
-    );
-    if (found) {
-      setPatient(found);
-      showToast(`Loaded records for ${found.name}.`);
-    } else {
-      showToast('No patient found matching your query.');
-    }
-  };
+    if (!q) return patients;
+    return patients.filter((p) => {
+      const fullName = (p.fullName || `${p.firstName} ${p.lastName}`).toLowerCase();
+      return (
+        fullName.includes(q) ||
+        p.pid.toLowerCase().includes(q) ||
+        (p.phoneNumber || '').toLowerCase().includes(q)
+      );
+    });
+  }, [patients, searchQuery]);
 
-  // Status badge helper for ordered tests
-  const renderStatusBadge = (testStatus: PatientOrderedTest['status']) => {
-    switch (testStatus) {
-      case 'Completed':
-        return (
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80">
-            Completed
-          </span>
-        );
-      case 'Pending':
-        return (
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200/80">
-            Pending
-          </span>
-        );
-      case 'Processing':
-        return (
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-50 text-sky-700 border border-sky-200/80">
-            Processing
-          </span>
-        );
-      case 'Scheduled':
-        return (
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-50 text-purple-700 border border-purple-200/80">
-            Scheduled
-          </span>
-        );
-    }
-  };
+  const selectedPatient = useMemo(
+    () => patients.find((p) => p.id === selectedPatientId) || filteredPatients[0] || null,
+    [patients, selectedPatientId, filteredPatients],
+  );
+
+  const patientOrders = useMemo(() => {
+    if (!selectedPatient) return [];
+    return orders.filter(
+      (o) => o.patientId === selectedPatient.id || o.patientPid === selectedPatient.pid,
+    );
+  }, [orders, selectedPatient]);
+
+  const patientMetrics = useMemo(() => {
+    const active = patientOrders.filter((o) => o.status !== 'CANCELLED');
+    const verified = active.filter((o) => o.status === 'VERIFIED' || o.status === 'COMPLETED').length;
+    const pending = active.filter((o) => ['PENDING', 'COLLECTED', 'IN_LAB', 'IN_PROGRESS', 'PROCESSING', 'RESULTED'].includes(o.status)).length;
+    const abnormal = active.filter((o) => o.results.some((r) => r.isAbnormal)).length;
+    return { total: active.length, verified, pending, abnormal };
+  }, [patientOrders]);
+
+  const headerContent = (
+    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="flex items-center gap-3.5">
+        <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-blue-500/25">
+          <Users className="w-6 h-6 stroke-[2]" />
+        </div>
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-800 tracking-tight">
+            Patient Laboratory Lookup
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 font-medium">
+            Review patient demographics, blood type, allergy alerts, and complete diagnostic history.
+          </p>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2.5">
+        <button
+          onClick={() => void loadData()}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
+        <button
+          onClick={() => setDirectoryOpen(true)}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-500/25 transition cursor-pointer"
+        >
+          <Search className="w-4 h-4" />
+          Browse All ({patients.length})
+        </button>
+      </div>
+    </div>
+  );
+
+  const kpisContent = (
+    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <LabStatCard title="Patient Orders" value={loading ? '—' : patientMetrics.total} icon={FlaskConical} color="blue" />
+      <LabStatCard title="In Progress / Pending" value={loading ? '—' : patientMetrics.pending} icon={Clock} color="amber" />
+      <LabStatCard title="Verified Reports" value={loading ? '—' : patientMetrics.verified} icon={CheckCircle2} color="emerald" />
+      <LabStatCard title="Abnormal Flags" value={loading ? '—' : patientMetrics.abnormal} icon={AlertTriangle} color="rose" />
+    </div>
+  );
+
+  const rightPanelContent = (
+    <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
+      <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
+        <span className="text-xs font-extrabold uppercase tracking-wider text-slate-700">Patient Directory</span>
+        <span className="text-[11px] font-bold text-blue-600">{filteredPatients.length} matching</span>
+      </div>
+
+      <div className="relative">
+        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Filter by name, PID, phone..."
+          className="w-full pl-8 pr-3 py-2 text-xs rounded-xl border border-slate-200 text-slate-800 focus:outline-none focus:border-blue-500"
+        />
+      </div>
+
+      <div className="space-y-1.5 max-h-[480px] overflow-y-auto pr-0.5">
+        {loading ? (
+          <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-400">
+            <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+            Loading patients...
+          </div>
+        ) : filteredPatients.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-400">No matching patients found</div>
+        ) : (
+          filteredPatients.map((p) => {
+            const pOrders = orders.filter((o) => o.patientId === p.id || o.patientPid === p.pid);
+            const active = selectedPatient?.id === p.id;
+            const fullName = p.fullName || `${p.firstName} ${p.lastName}`.trim();
+            return (
+              <button
+                key={p.id}
+                onClick={() => setSelectedPatientId(p.id)}
+                className={`w-full text-left p-3 rounded-xl border transition cursor-pointer ${
+                  active
+                    ? 'bg-blue-50/80 border-blue-300 shadow-2xs'
+                    : 'bg-white border-slate-100 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-slate-900 truncate">{fullName}</span>
+                  <span className="text-[10px] font-mono font-bold text-blue-600 shrink-0">{p.pid}</span>
+                </div>
+                <div className="text-[11px] text-slate-500 flex items-center justify-between mt-1">
+                  <span>
+                    {calculateAge(p.dateOfBirth) ?? 'N/A'} yrs • {formatGender(p.gender)}
+                  </span>
+                  <span className="font-semibold text-slate-700">{pOrders.length} lab(s)</span>
+                </div>
+              </button>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
 
   return (
-    <div className="min-h-screen w-full max-w-[1920px] mx-auto p-3 sm:p-5 lg:p-6 flex flex-col gap-4 bg-[#F4F7FB]">
-      {/* 1. Page Header matching web */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        {/* Title & Subtitle with User Icon */}
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-blue-500/25">
-            <User className="w-6 h-6 stroke-[2]" />
-          </div>
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-800 tracking-tight">
-              Patient Lookup
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 font-medium">
-              Find patient records, view ordered tests, and access laboratory information.
-            </p>
-          </div>
-        </div>
-
-        {/* Date Selector & + New Patient Search */}
-        <div className="flex items-center gap-3 self-start md:self-auto flex-wrap">
-          <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200/90 shadow-2xs">
-            <Calendar className="w-4 h-4 text-blue-600 shrink-0" />
-            <div className="text-left">
-              <div className="text-xs font-bold text-slate-800 leading-none">{calendarDate}</div>
-              <div className="text-[10px] text-slate-400 font-medium mt-0.5 leading-none">Tuesday</div>
+    <>
+      <LabPageShell header={headerContent} kpis={kpisContent} rightPanel={rightPanelContent}>
+        {error && (
+          <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4" />
+              <span>{error}</span>
             </div>
-            <div className="flex items-center gap-0.5 ml-2 pl-2 border-l border-slate-200">
-              <button
-                onClick={() => setCalendarDate('Oct 18, 2026')}
-                className="p-1 rounded-md hover:bg-slate-100 text-slate-400 hover:text-slate-700 transition cursor-pointer"
-                title="Previous Day"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => setCalendarDate('Oct 20, 2026')}
-                className="p-1 rounded-md hover:bg-slate-100 text-slate-400 hover:text-slate-700 transition cursor-pointer"
-                title="Next Day"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <button
-            onClick={() => setIsSearchModalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs sm:text-sm shadow-md shadow-blue-500/25 transition active:scale-[0.98] cursor-pointer"
-          >
-            <Plus className="w-4 h-4 stroke-[2.5]" />
-            <span>New Patient Search</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 2. Search & Filter Bar */}
-      <div className="bg-white p-3.5 rounded-2xl border border-slate-200/90 shadow-2xs flex flex-col md:flex-row items-center gap-3">
-        {/* Search Input */}
-        <div className="relative flex-1 w-full">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
-            placeholder="Search by patient name, ID, phone number, or sample ID..."
-            className="w-full pl-9 pr-4 py-2 text-xs sm:text-sm bg-slate-50/70 border border-slate-200/80 rounded-xl text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition"
-          />
-        </div>
-
-        {/* Search Button */}
-        <button
-          onClick={handleSearch}
-          className="px-6 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs sm:text-sm shadow-md shadow-blue-500/20 transition shrink-0 active:scale-[0.98] cursor-pointer"
-        >
-          Search
-        </button>
-
-        {/* Dropdowns */}
-        <div className="flex items-center gap-2.5 w-full md:w-auto flex-wrap sm:flex-nowrap">
-          <div className="flex items-center gap-1.5 text-xs text-slate-500 font-semibold shrink-0">
-            <span>Search By</span>
-            <select
-              value={searchBy}
-              onChange={(e) => setSearchBy(e.target.value)}
-              className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50/70 border border-slate-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
-            >
-              <option value="Name">Name</option>
-              <option value="Patient ID">Patient ID</option>
-              <option value="Phone Number">Phone Number</option>
-              <option value="Sample ID">Sample ID</option>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-1.5 text-xs text-slate-500 font-semibold shrink-0">
-            <span>Department</span>
-            <select
-              value={department}
-              onChange={(e) => setDepartment(e.target.value)}
-              className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50/70 border border-slate-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
-            >
-              <option value="All Departments">All Departments</option>
-              <option value="Hematology">Hematology</option>
-              <option value="Biochemistry">Biochemistry</option>
-              <option value="Microbiology">Microbiology</option>
-              <option value="Immunology">Immunology</option>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-1.5 text-xs text-slate-500 font-semibold shrink-0">
-            <span>Status</span>
-            <select
-              value={status}
-              onChange={(e) => setStatus(e.target.value)}
-              className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50/70 border border-slate-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
-            >
-              <option value="All Statuses">All Statuses</option>
-              <option value="Active">Active</option>
-              <option value="Discharged">Discharged</option>
-              <option value="Outpatient">Outpatient</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* 3. Three-Column Main Body */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* ================= LEFT COLUMN (Patient Identity & Visit) ================= */}
-        <div className="lg:col-span-3 space-y-4">
-          {/* Card 1: Patient Identity Card */}
-          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-5">
-            <div className="flex items-start gap-4">
-              <div className="relative">
-                <img
-                  src={patient.avatar}
-                  alt={patient.name}
-                  className="w-16 h-16 rounded-full object-cover ring-3 ring-blue-500/20 shrink-0"
-                />
-                <button
-                  onClick={() => showToast('Update patient photo')}
-                  className="absolute bottom-0 right-0 w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center shadow-xs hover:bg-blue-700 transition cursor-pointer"
-                  title="Photo"
-                >
-                  <Camera className="w-2.5 h-2.5" />
-                </button>
-              </div>
-
-              <div className="min-w-0 flex-1">
-                <h3 className="text-base font-extrabold text-slate-800 leading-snug truncate">
-                  {patient.name}
-                </h3>
-                <div className="flex items-center gap-2 mt-1">
-                  <span className="text-xs font-bold text-slate-500">{patient.patientId}</span>
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-600 border border-emerald-200">
-                    {patient.status}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4 pt-3.5 border-t border-slate-100 space-y-2 text-xs text-slate-600">
-              <div className="flex items-center gap-2.5">
-                <User className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                <span className="font-medium">{patient.gender}</span>
-              </div>
-              <div className="flex items-center gap-2.5">
-                <Calendar className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                <span className="font-medium">{patient.dob}</span>
-              </div>
-              <div className="flex items-center gap-2.5">
-                <Phone className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                <span className="font-medium">{patient.phone}</span>
-              </div>
-              <div className="flex items-center gap-2.5">
-                <MapPin className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                <span className="font-medium">{patient.address}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Card 2: Current Visit */}
-          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-5">
-            <div className="flex items-center gap-2 pb-3.5 border-b border-slate-100 text-slate-800 font-bold text-xs sm:text-sm">
-              <Building2 className="w-4 h-4 text-blue-600" />
-              <span>Current Visit</span>
-            </div>
-
-            <div className="pt-3.5 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between py-0.5">
-                <span className="text-slate-400 font-medium">Visit ID</span>
-                <span className="font-bold text-slate-800">{patient.currentVisit.visitId}</span>
-              </div>
-              <div className="flex items-center justify-between py-0.5">
-                <span className="text-slate-400 font-medium">Department</span>
-                <span className="font-semibold text-slate-700">{patient.currentVisit.department}</span>
-              </div>
-              <div className="flex items-center justify-between py-0.5">
-                <span className="text-slate-400 font-medium">Admitted</span>
-                <span className="font-semibold text-slate-700">{patient.currentVisit.admitted}</span>
-              </div>
-              <div className="flex items-center justify-between py-0.5">
-                <span className="text-slate-400 font-medium">Room</span>
-                <span className="font-semibold text-slate-800">{patient.currentVisit.room}</span>
-              </div>
-              <div className="flex items-center justify-between py-0.5">
-                <span className="text-slate-400 font-medium">Attending Doctor</span>
-                <span className="font-semibold text-slate-800">{patient.currentVisit.attendingDoctor}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Card 3: Patient Details */}
-          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-5">
-            <div className="flex items-center gap-2 pb-3.5 border-b border-slate-100 text-slate-800 font-bold text-xs sm:text-sm">
-              <Users className="w-4 h-4 text-blue-600" />
-              <span>Patient Details</span>
-            </div>
-
-            <div className="pt-3.5 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between py-0.5">
-                <span className="text-slate-400 font-medium">Date of Birth</span>
-                <span className="font-semibold text-slate-800">{patient.dob}</span>
-              </div>
-              <div className="flex items-center justify-between py-0.5">
-                <span className="text-slate-400 font-medium">Gender</span>
-                <span className="font-semibold text-slate-700">{patient.gender}</span>
-              </div>
-              <div className="flex items-center justify-between py-0.5">
-                <span className="text-slate-400 font-medium">Phone</span>
-                <span className="font-semibold text-slate-700">{patient.phone}</span>
-              </div>
-              <div className="flex items-center justify-between py-0.5">
-                <span className="text-slate-400 font-medium">Address</span>
-                <span className="font-semibold text-slate-700">{patient.address}</span>
-              </div>
-              <div className="flex items-center justify-between py-0.5">
-                <span className="text-slate-400 font-medium">Blood Group</span>
-                <span className="font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded">
-                  {patient.bloodGroup}
-                </span>
-              </div>
-              <div className="flex items-center justify-between py-0.5">
-                <span className="text-slate-400 font-medium">Emergency Contact</span>
-                <span className="font-semibold text-slate-700 text-right">{patient.emergencyContact}</span>
-              </div>
-              <div className="flex items-center justify-between py-0.5">
-                <span className="text-slate-400 font-medium">Allergies</span>
-                <span className="font-semibold text-slate-700">{patient.allergies}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* ================= CENTER COLUMN (Stats, Tabs, Ordered Tests) ================= */}
-        <div className="lg:col-span-6 space-y-4">
-          {/* 4 Stat KPI Cards - Compact & displayed at one row without icons */}
-          <div className="grid grid-cols-4 gap-2 sm:gap-2.5 xl:gap-3">
-            {/* Total Tests Ordered */}
-            <div className="bg-white p-2.5 sm:p-3 rounded-2xl border border-slate-200/90 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
-              <div>
-                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider truncate">Total Tests Ordered</div>
-                <div className="text-xl sm:text-2xl font-black text-slate-900 leading-tight mt-1">
-                  {patient.stats.totalTests}
-                </div>
-              </div>
-              <div className="text-[10px] font-medium text-slate-400 mt-1">This visit</div>
-            </div>
-
-            {/* Completed */}
-            <div className="bg-white p-2.5 sm:p-3 rounded-2xl border border-slate-200/90 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
-              <div>
-                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider truncate">Completed</div>
-                <div className="text-xl sm:text-2xl font-black text-slate-900 leading-tight mt-1">
-                  {patient.stats.completed}
-                </div>
-              </div>
-              <div className="text-[10px] font-bold text-emerald-600 mt-1">{patient.stats.completedPct}</div>
-            </div>
-
-            {/* Pending */}
-            <div className="bg-white p-2.5 sm:p-3 rounded-2xl border border-slate-200/90 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
-              <div>
-                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider truncate">Pending</div>
-                <div className="text-xl sm:text-2xl font-black text-slate-900 leading-tight mt-1">
-                  {patient.stats.pending}
-                </div>
-              </div>
-              <div className="text-[10px] font-bold text-amber-500 mt-1">{patient.stats.pendingChange}</div>
-            </div>
-
-            {/* Abnormal */}
-            <div className="bg-white p-2.5 sm:p-3 rounded-2xl border border-slate-200/90 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
-              <div>
-                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider truncate">Abnormal</div>
-                <div className="text-xl sm:text-2xl font-black text-slate-900 leading-tight mt-1">
-                  {patient.stats.abnormal}
-                </div>
-              </div>
-              <div className="text-[10px] font-bold text-rose-500 mt-1">{patient.stats.abnormalChange}</div>
-            </div>
-          </div>
-
-          {/* Navigation Tabs */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            <button
-              onClick={() => setActiveTab('ordered')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer ${
-                activeTab === 'ordered'
-                  ? 'bg-blue-600 text-white shadow-blue-500/25'
-                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200/80'
-              }`}
-            >
-              <Calendar className="w-3.5 h-3.5" />
-              <span>Ordered Tests</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('results')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                activeTab === 'results'
-                  ? 'bg-blue-600 text-white shadow-blue-500/25'
-                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200/80'
-              }`}
-            >
-              <ClipboardList className="w-3.5 h-3.5" />
-              <span>Test Results</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('history')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                activeTab === 'history'
-                  ? 'bg-blue-600 text-white shadow-blue-500/25'
-                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200/80'
-              }`}
-            >
-              <BarChart2 className="w-3.5 h-3.5" />
-              <span>Lab History</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('specimen')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                activeTab === 'specimen'
-                  ? 'bg-blue-600 text-white shadow-blue-500/25'
-                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200/80'
-              }`}
-            >
-              <TestTube2 className="w-3.5 h-3.5" />
-              <span>Specimen Details</span>
+            <button onClick={() => void loadData()} className="underline font-bold cursor-pointer">
+              Retry
             </button>
           </div>
+        )}
 
-          {/* Tests Ordered for This Patient Table */}
-          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs overflow-hidden">
-            {/* Table Header Bar */}
-            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-              <h2 className="text-xs sm:text-sm font-bold text-slate-800">
-                Tests Ordered for This Patient
-              </h2>
-              <button
-                onClick={() => showToast('Displaying full test history...')}
-                className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
-              >
-                View All
-              </button>
-            </div>
-
-            {/* Table Content */}
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50/70 border-b border-slate-200/80 text-[11px] font-bold text-slate-500">
-                    <th className="py-3 px-3 w-10 text-center">#</th>
-                    <th className="py-3 px-3">Test Name</th>
-                    <th className="py-3 px-3">Sample Type</th>
-                    <th className="py-3 px-3">Ordered Date</th>
-                    <th className="py-3 px-3">Status</th>
-                    <th className="py-3 px-3 text-center">Result</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium">
-                  {patient.orderedTests.map((test) => (
-                    <tr key={test.num} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-3 px-3 text-center text-slate-400 font-bold">
-                        {test.num}
-                      </td>
-                      <td className="py-3 px-3 font-bold text-slate-800 whitespace-nowrap">
-                        {test.testName}
-                      </td>
-                      <td className="py-3 px-3 text-slate-600 whitespace-nowrap">
-                        {test.sampleType}
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap text-slate-500">
-                        <div>{test.orderedDate.split(' ').slice(0, 3).join(' ')}</div>
-                        <div className="text-[10px] text-slate-400">
-                          {test.orderedDate.split(' ').slice(3).join(' ')}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        {renderStatusBadge(test.status)}
-                      </td>
-                      <td className="py-3 px-3 text-center whitespace-nowrap">
-                        {test.hasResult ? (
-                          <button
-                            onClick={() => setViewingTestResult(test)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-blue-600 bg-blue-50/80 hover:bg-blue-100 border border-blue-200/60 transition cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>View</span>
-                          </button>
-                        ) : (
-                          <span className="text-slate-300 font-bold">-</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+        {!selectedPatient ? (
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-12 text-center text-xs text-slate-400">
+            {loading ? 'Loading patient laboratory record...' : 'Select a patient from the directory to view clinical profile and lab history.'}
           </div>
-        </div>
-
-        {/* ================= RIGHT COLUMN (Quick Actions, History, Help) ================= */}
-        <div className="lg:col-span-3 space-y-4">
-          {/* Card 1: Quick Actions (2x3 Grid matching web) */}
-          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-5">
-            <div className="flex items-center gap-2 pb-3.5 border-b border-slate-100 text-slate-800 font-bold text-xs sm:text-sm">
-              <ShieldCheck className="w-4 h-4 text-blue-600" />
-              <span>Quick Actions</span>
-            </div>
-
-            <div className="pt-3.5 grid grid-cols-3 gap-2.5">
-              {/* 1. View Patient Record */}
-              <button
-                onClick={() => showToast(`Opening record for ${patient.name}...`)}
-                className="flex flex-col items-center justify-center p-3 rounded-xl border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/50 transition group text-center cursor-pointer"
-              >
-                <User className="w-5 h-5 text-blue-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                <span className="text-[10px] font-bold text-slate-700 leading-tight">
-                  View Patient Record
-                </span>
-              </button>
-
-              {/* 2. View Test Orders */}
-              <button
-                onClick={() => showToast(`Opening orders for ${patient.name}...`)}
-                className="flex flex-col items-center justify-center p-3 rounded-xl border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/50 transition group text-center cursor-pointer"
-              >
-                <ClipboardList className="w-5 h-5 text-blue-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                <span className="text-[10px] font-bold text-slate-700 leading-tight">
-                  View Test Orders
-                </span>
-              </button>
-
-              {/* 3. Add Test Result */}
-              <button
-                onClick={() => showToast('Opening test result entry form...')}
-                className="flex flex-col items-center justify-center p-3 rounded-xl border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/50 transition group text-center cursor-pointer"
-              >
-                <FlaskConical className="w-5 h-5 text-blue-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                <span className="text-[10px] font-bold text-slate-700 leading-tight">
-                  Add Test Result
-                </span>
-              </button>
-
-              {/* 4. Print Report */}
-              <button
-                onClick={() => showToast(`Printing comprehensive lab report for ${patient.name}...`)}
-                className="flex flex-col items-center justify-center p-3 rounded-xl border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/50 transition group text-center cursor-pointer"
-              >
-                <Printer className="w-5 h-5 text-blue-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                <span className="text-[10px] font-bold text-slate-700 leading-tight">
-                  Print Report
-                </span>
-              </button>
-
-              {/* 5. Print Label */}
-              <button
-                onClick={() => showToast(`Printing specimen barcode label for ${patient.patientId}...`)}
-                className="flex flex-col items-center justify-center p-3 rounded-xl border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/50 transition group text-center cursor-pointer"
-              >
-                <Barcode className="w-5 h-5 text-blue-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                <span className="text-[10px] font-bold text-slate-700 leading-tight">
-                  Print Label
-                </span>
-              </button>
-
-              {/* 6. Check History */}
-              <button
-                onClick={() => showToast(`Checking historical laboratory records for ${patient.name}...`)}
-                className="flex flex-col items-center justify-center p-3 rounded-xl border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/50 transition group text-center cursor-pointer"
-              >
-                <History className="w-5 h-5 text-blue-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                <span className="text-[10px] font-bold text-slate-700 leading-tight">
-                  Check History
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {/* Card 2: Recent Patient Tests */}
-          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-5">
-            <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
-              <div className="flex items-center gap-2 text-slate-800 font-bold text-xs sm:text-sm">
-                <FileText className="w-4 h-4 text-blue-600" />
-                <span>Recent Patient Tests</span>
-              </div>
-              <button
-                onClick={() => showToast('Viewing all recent tests...')}
-                className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
-              >
-                View All
-              </button>
-            </div>
-
-            <div className="pt-3.5 space-y-3">
-              {patient.recentTests.map((item, index) => (
-                <div key={index} className="flex items-start gap-2.5 text-xs">
-                  {item.status === 'Completed' ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                  ) : (
-                    <Clock className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                  )}
-                  <div className="min-w-0">
-                    <div className="font-bold text-slate-800">{item.name}</div>
-                    <div className="text-[10px] text-slate-400 font-medium">
-                      {item.status} • {item.time}
+        ) : (
+          <>
+            {/* Patient Clinical Header Card */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+                <div className="flex items-center gap-3.5">
+                  <div className="w-12 h-12 rounded-2xl bg-blue-100 text-blue-700 font-black text-base flex items-center justify-center shrink-0">
+                    <UserCheck className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="text-lg font-extrabold text-slate-900">
+                        {selectedPatient.fullName || `${selectedPatient.firstName} ${selectedPatient.lastName}`.trim()}
+                      </h2>
+                      <span className="px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-mono text-[11px] font-bold">
+                        {selectedPatient.pid}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                        {selectedPatient.status || 'ACTIVE'}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-500 mt-1">
+                      DOB: {formatShortDate(selectedPatient.dateOfBirth)} (
+                      {calculateAge(selectedPatient.dateOfBirth) ?? 'N/A'} yrs) • {formatGender(selectedPatient.gender)}
                     </div>
                   </div>
                 </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Card 3: Lab History */}
-          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-5">
-            <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
-              <div className="flex items-center gap-2 text-slate-800 font-bold text-xs sm:text-sm">
-                <Clock className="w-4 h-4 text-blue-600" />
-                <span>Lab History</span>
               </div>
-              <button
-                onClick={() => showToast('Opening historical trends...')}
-                className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
-              >
-                View All
-              </button>
-            </div>
 
-            <div className="pt-3.5 space-y-2.5 text-xs">
-              {patient.history.map((hist, index) => (
-                <div key={index} className="flex items-center justify-between py-0.5">
-                  <span className="text-slate-500 font-medium">{hist.date}</span>
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-semibold text-slate-700">{hist.testName} -</span>
-                    <span
-                      className={`font-bold ${
-                        hist.isAbnormal ? 'text-rose-600' : 'text-emerald-600'
-                      }`}
-                    >
-                      {hist.resultStatus}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Contact & Address</div>
+                  <div className="flex items-center gap-2 text-slate-700 font-semibold">
+                    <Phone className="w-3.5 h-3.5 text-slate-400" />
+                    <span>{selectedPatient.phoneNumber || 'Not recorded'}</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-slate-600">
+                    <Mail className="w-3.5 h-3.5 text-slate-400" />
+                    <span className="truncate">{selectedPatient.email || 'Not recorded'}</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-slate-600">
+                    <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                    <span className="truncate">
+                      {[selectedPatient.address, selectedPatient.city].filter(Boolean).join(', ') || 'Not recorded'}
                     </span>
                   </div>
                 </div>
-              ))}
-            </div>
-          </div>
 
-          {/* Card 4: Need to verify a sample? (Help Box) */}
-          <div className="rounded-2xl p-4.5 bg-gradient-to-br from-sky-50 to-blue-50/60 border border-sky-100 flex items-start gap-3.5 shadow-2xs">
-            <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-md shadow-blue-500/20">
-              <FlaskConical className="w-5 h-5 stroke-[2]" />
-            </div>
-            <div>
-              <h4 className="text-xs font-bold text-slate-800">Need to verify a sample?</h4>
-              <p className="text-[11px] text-slate-500 font-medium mt-1 leading-relaxed">
-                Use the sample barcode or patient ID to find related test orders and results quickly.
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* View Test Result Modal */}
-      {viewingTestResult && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/60">
-              <div className="flex items-center gap-2">
-                <FlaskConical className="w-5 h-5 text-blue-600" />
-                <h3 className="font-bold text-slate-800 text-sm">{viewingTestResult.testName}</h3>
-              </div>
-              <button
-                onClick={() => setViewingTestResult(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-3.5 text-xs">
-              <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200/60">
-                <div className="font-bold text-blue-900">{patient.name} ({patient.patientId})</div>
-                <div className="text-[11px] text-blue-700 mt-0.5">
-                  Ordered: {viewingTestResult.orderedDate} • Sample: {viewingTestResult.sampleType}
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Blood Group & Emergency</div>
+                  <div className="text-base font-black text-slate-900">
+                    Blood Type: <span className="text-rose-600">{selectedPatient.bloodType || 'Not recorded'}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    Emergency:{' '}
+                    {selectedPatient.emergencyContactName
+                      ? `${selectedPatient.emergencyContactName} (${selectedPatient.emergencyContactPhone || ''})`
+                      : 'Not recorded'}
+                  </div>
                 </div>
-              </div>
 
-              <div>
-                <span className="text-slate-400 font-medium">Result Summary</span>
-                <div className="p-3 mt-1 rounded-xl bg-slate-50 border border-slate-200/80 font-semibold text-slate-800">
-                  {viewingTestResult.resultSummary || 'Normal findings recorded.'}
+                <div
+                  className={`p-3 rounded-xl border space-y-1.5 ${
+                    selectedPatient.allergies
+                      ? 'bg-rose-50/70 border-rose-200'
+                      : 'bg-slate-50 border-slate-100'
+                  }`}
+                >
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+                    <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
+                    Allergy & Pre-Analytical Alerts
+                  </div>
+                  <div className={`text-xs font-bold ${selectedPatient.allergies ? 'text-rose-700' : 'text-slate-600'}`}>
+                    {selectedPatient.allergies || 'No known allergies recorded'}
+                  </div>
                 </div>
               </div>
             </div>
 
-            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex justify-end gap-2.5">
-              <button
-                onClick={() => setViewingTestResult(null)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-200/60 transition cursor-pointer"
-              >
-                Close
-              </button>
-              <button
-                onClick={() => {
-                  setViewingTestResult(null);
-                  showToast(`Printed result report for ${viewingTestResult.testName}`);
-                }}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 shadow-md shadow-blue-500/20 transition flex items-center gap-1.5 cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Print Report</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* New Patient Search Modal */}
-      {isSearchModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-          <div className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/60">
-              <div className="flex items-center gap-2">
-                <Search className="w-5 h-5 text-blue-600" />
-                <h3 className="font-bold text-slate-800 text-sm">Select Patient</h3>
+            {/* Patient Lab Order History */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
+              <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-800">Diagnostic Requisition History</h3>
+                  <p className="text-[11px] text-slate-500">All orders, specimen statuses, and verified findings for this patient</p>
+                </div>
+                <span className="text-xs font-bold text-slate-500">{patientOrders.length} orders</span>
               </div>
-              <button
-                onClick={() => setIsSearchModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition cursor-pointer"
-              >
+
+              {patientOrders.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-400">
+                  No laboratory requisitions recorded for this patient yet.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {patientOrders.map((order) => (
+                    <div key={order.id} className="p-4 space-y-2.5 hover:bg-slate-50/60 transition">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono text-xs font-extrabold text-blue-600">{order.orderNumber}</span>
+                            <span className="text-xs font-extrabold text-slate-900">{getOrderPrimaryTest(order)}</span>
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-bold">
+                              {getOrderDepartment(order)}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            Ordered: {formatLabDateTime(order.orderedAt)} • Physician:{' '}
+                            {order.orderingDoctorName || 'Attending Physician'} • Status:{' '}
+                            <span className="font-bold text-slate-700">{order.status}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            onClick={() => setReportOrder(order)}
+                            className="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-white text-slate-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" /> Report
+                          </button>
+                          <button
+                            onClick={() =>
+                              onNavigateTab?.(order.results.length > 0 || order.status === 'IN_LAB' ? 'results' : 'tests', {
+                                orderId: order.id,
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            Open <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {order.results.length > 0 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                          {order.results.map((r) => (
+                            <div
+                              key={r.id}
+                              className={`p-2.5 rounded-xl border text-xs flex items-center justify-between ${
+                                r.isAbnormal ? 'bg-rose-50/70 border-rose-200' : 'bg-slate-50 border-slate-200/70'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold text-slate-800 truncate">{r.testName}</div>
+                                <div className="text-[10px] text-slate-500">
+                                  {r.verifiedAt ? 'Verified' : 'Pending verification'}
+                                </div>
+                              </div>
+                              <div className="font-mono font-extrabold text-slate-900 ml-2 shrink-0">
+                                {r.value} {r.unit || ''}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </LabPageShell>
+
+      {/* Full Patient Directory Modal */}
+      {directoryOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900">Select Patient Record ({patients.length})</h3>
+              <button onClick={() => setDirectoryOpen(false)} className="p-1 text-slate-400 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
-
-            <div className="p-4 space-y-2 max-h-80 overflow-y-auto">
-              {(patientList.length > 0 ? patientList : [PRIMARY_PATIENT]).map((p) => (
+            <div className="p-4 border-b border-slate-100">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search by name, PID, or phone..."
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs text-slate-800"
+                autoFocus
+              />
+            </div>
+            <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
+              {filteredPatients.map((p) => (
                 <div
                   key={p.id}
                   onClick={() => {
-                    setPatient(p);
-                    setSearchQuery(p.name);
-                    setIsSearchModalOpen(false);
-                    showToast(`Selected ${p.name}`);
+                    setSelectedPatientId(p.id);
+                    setDirectoryOpen(false);
                   }}
-                  className="flex items-center justify-between p-3 rounded-xl border border-slate-200 hover:border-blue-400 hover:bg-blue-50/60 transition cursor-pointer"
+                  className="p-3.5 hover:bg-blue-50/60 cursor-pointer flex items-center justify-between text-xs"
                 >
-                  <div className="flex items-center gap-3">
-                    <img
-                      src={p.avatar}
-                      alt={p.name}
-                      className="w-10 h-10 rounded-full object-cover"
-                    />
-                    <div>
-                      <div className="font-bold text-slate-800 text-xs">{p.name}</div>
-                      <div className="text-[11px] text-slate-400">
-                        {p.patientId} • {p.gender} • {p.age} yrs
-                      </div>
+                  <div>
+                    <div className="font-bold text-slate-900">
+                      {p.fullName || `${p.firstName} ${p.lastName}`}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {p.pid} • {formatGender(p.gender)} • {p.phoneNumber || 'No phone'}
                     </div>
                   </div>
-                  <span className="text-xs font-semibold text-blue-600 hover:underline">Select</span>
+                  <span className="text-blue-600 font-bold">View History →</span>
                 </div>
               ))}
             </div>
@@ -883,14 +451,14 @@ export function PatientsPage() {
         </div>
       )}
 
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xl flex items-center gap-2 animate-in slide-in-from-bottom-3 duration-200">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-          <span>{toastMessage}</span>
-        </div>
-      )}
-    </div>
+      <LabReportModal
+        isOpen={Boolean(reportOrder)}
+        onClose={() => setReportOrder(null)}
+        order={reportOrder}
+        clinicName={user?.tenant?.name}
+        clinicCode={user?.tenant?.code}
+      />
+    </>
   );
 }
 

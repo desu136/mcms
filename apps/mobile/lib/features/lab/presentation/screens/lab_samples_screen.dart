@@ -4,6 +4,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../data/lab_models.dart';
 import '../../data/lab_repository.dart';
 import '../widgets/lab_sample_card.dart';
+import '../widgets/lab_sheets.dart';
 
 class LabSamplesScreen extends ConsumerStatefulWidget {
   const LabSamplesScreen({super.key});
@@ -14,7 +15,10 @@ class LabSamplesScreen extends ConsumerStatefulWidget {
 
 class _LabSamplesScreenState extends ConsumerState<LabSamplesScreen> {
   String _searchQuery = '';
+  String _statusFilter = 'All';
   final TextEditingController _searchCtrl = TextEditingController();
+
+  static const _tabs = ['All', 'Pending Draw', 'Collected', 'In Lab', 'Processed'];
 
   @override
   void dispose() {
@@ -24,14 +28,31 @@ class _LabSamplesScreenState extends ConsumerState<LabSamplesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final samples = ref.watch(labSamplesProvider);
+    final labState = ref.watch(labProvider);
+    final samples = labState.samples;
 
     final filteredSamples = samples.where((s) {
+      if (_statusFilter == 'Pending Draw' &&
+          s.status != LabSampleStatus.pendingCollection) {
+        return false;
+      }
+      if (_statusFilter == 'Collected' && s.status != LabSampleStatus.collected) {
+        return false;
+      }
+      if (_statusFilter == 'In Lab' &&
+          s.status != LabSampleStatus.receivedInLab) {
+        return false;
+      }
+      if (_statusFilter == 'Processed' && s.status != LabSampleStatus.processed) {
+        return false;
+      }
+
       if (_searchQuery.trim().isNotEmpty) {
         final q = _searchQuery.toLowerCase();
         return s.patientName.toLowerCase().contains(q) ||
+            s.patientPid.toLowerCase().contains(q) ||
             s.sampleId.toLowerCase().contains(q) ||
-            s.barcode.toLowerCase().contains(q) ||
+            s.orderNumber.toLowerCase().contains(q) ||
             s.testName.toLowerCase().contains(q);
       }
       return true;
@@ -41,32 +62,37 @@ class _LabSamplesScreenState extends ConsumerState<LabSamplesScreen> {
       backgroundColor: AppTheme.background,
       appBar: AppBar(
         title: const Text(
-          'Sample Accessioning',
+          'Specimen Collection & Bench Receipt',
           style: TextStyle(
-            fontSize: 18,
+            fontSize: 17,
             fontWeight: FontWeight.w800,
             color: AppTheme.textPrimary,
           ),
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.qr_code_scanner_rounded, color: AppTheme.primary),
-            onPressed: () => _simulateBarcodeScanner(context),
-            tooltip: 'Scan Tube Barcode',
+            icon: const Icon(Icons.qr_code_scanner_rounded,
+                color: AppTheme.primary),
+            onPressed: () => showBarcodeLookupSheet(context),
+            tooltip: 'Barcode / Order Lookup',
+          ),
+          IconButton(
+            icon: const Icon(Icons.refresh_rounded, color: AppTheme.primary),
+            onPressed: labState.isLoading
+                ? null
+                : () => ref.read(labProvider.notifier).loadFromApi(),
           ),
         ],
       ),
       body: Column(
         children: [
-          // Barcode Scan Banner & Search
           Container(
             color: Colors.white,
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
             child: Column(
               children: [
-                // Fast Scanner Action Card
                 GestureDetector(
-                  onTap: () => _simulateBarcodeScanner(context),
+                  onTap: () => showBarcodeLookupSheet(context),
                   child: Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
@@ -93,7 +119,7 @@ class _LabSamplesScreenState extends ConsumerState<LabSamplesScreen> {
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: const Icon(Icons.qr_code_scanner_rounded,
-                              color: Colors.white, size: 28),
+                              color: Colors.white, size: 26),
                         ),
                         const SizedBox(width: 14),
                         const Expanded(
@@ -101,43 +127,49 @@ class _LabSamplesScreenState extends ConsumerState<LabSamplesScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Scan Specimen Barcode',
+                                'Quick Specimen Accessioning',
                                 style: TextStyle(
                                   color: Colors.white,
-                                  fontSize: 15,
                                   fontWeight: FontWeight.w800,
+                                  fontSize: 14.5,
                                 ),
                               ),
                               SizedBox(height: 2),
                               Text(
-                                'Tap to scan tube label with camera for instant check-in',
+                                'Tap to lookup Sample ID / Order # & mark IN_LAB',
                                 style: TextStyle(
                                   color: Colors.white70,
-                                  fontSize: 11,
+                                  fontSize: 11.5,
                                 ),
                               ),
                             ],
                           ),
                         ),
-                        const Icon(Icons.arrow_forward_ios_rounded,
-                            color: Colors.white70, size: 16),
+                        const Icon(Icons.chevron_right_rounded,
+                            color: Colors.white),
                       ],
                     ),
                   ),
                 ),
-
                 const SizedBox(height: 12),
-
-                // Search field
                 TextField(
                   controller: _searchCtrl,
-                  onChanged: (val) => setState(() => _searchQuery = val),
+                  onChanged: (v) => setState(() => _searchQuery = v),
                   decoration: InputDecoration(
-                    hintText: 'Search sample ID, barcode, or patient...',
-                    hintStyle:
-                        const TextStyle(fontSize: 13, color: AppTheme.textMuted),
+                    hintText: 'Search sample ID, patient, PID, test...',
+                    hintStyle: const TextStyle(
+                        fontSize: 13, color: AppTheme.textMuted),
                     prefixIcon: const Icon(Icons.search_rounded,
                         color: AppTheme.textMuted, size: 20),
+                    suffixIcon: _searchQuery.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() => _searchQuery = '');
+                            },
+                          )
+                        : null,
                     filled: true,
                     fillColor: AppTheme.surfaceMuted,
                     contentPadding: const EdgeInsets.symmetric(vertical: 10),
@@ -147,113 +179,95 @@ class _LabSamplesScreenState extends ConsumerState<LabSamplesScreen> {
                     ),
                   ),
                 ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 32,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _tabs.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (ctx, i) {
+                      final tab = _tabs[i];
+                      final selected = _statusFilter == tab;
+                      return GestureDetector(
+                        onTap: () => setState(() => _statusFilter = tab),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? AppTheme.primary
+                                : AppTheme.surfaceMuted,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Text(
+                            tab,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight:
+                                  selected ? FontWeight.w800 : FontWeight.w600,
+                              color: selected
+                                  ? Colors.white
+                                  : AppTheme.textSecondary,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
               ],
             ),
           ),
-
-          // Samples List
           Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: filteredSamples.length,
-              itemBuilder: (context, index) {
-                final sample = filteredSamples[index];
-                return LabSampleCard(
-                  sample: sample,
-                  onCheckIn: () {
-                    ref.read(labSamplesProvider.notifier).updateSampleStatus(
-                        sample.id, LabSampleStatus.receivedInLab);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Sample ${sample.sampleId} received in lab.'),
-                        backgroundColor: AppTheme.purple,
-                      ),
-                    );
-                  },
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _simulateBarcodeScanner(BuildContext context) {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Row(
-          children: [
-            Icon(Icons.camera_alt_rounded, color: AppTheme.primary),
-            SizedBox(width: 8),
-            Text('Optical Barcode Reader',
-                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              height: 180,
-              decoration: BoxDecoration(
-                color: Colors.black87,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  const Icon(Icons.qr_code_2_rounded,
-                      size: 90, color: Colors.white24),
-                  Container(
-                    width: 140,
-                    height: 100,
-                    decoration: BoxDecoration(
-                      border: Border.all(color: AppTheme.cyan, width: 2),
-                      borderRadius: BorderRadius.circular(12),
+            child: RefreshIndicator(
+              onRefresh: () => ref.read(labProvider.notifier).loadFromApi(),
+              child: filteredSamples.isEmpty
+                  ? ListView(
+                      children: const [
+                        SizedBox(height: 80),
+                        Center(
+                          child: Icon(Icons.water_drop_outlined,
+                              size: 46, color: AppTheme.textMuted),
+                        ),
+                        SizedBox(height: 10),
+                        Center(
+                          child: Text(
+                            'No specimens match this status filter.',
+                            style: TextStyle(
+                                color: AppTheme.textMuted, fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.all(16),
+                      itemCount: filteredSamples.length,
+                      itemBuilder: (context, idx) {
+                        final sample = filteredSamples[idx];
+                        final parentOrder = labState.orders.firstWhere(
+                          (o) => o.id == sample.orderId,
+                          orElse: () => labState.orders.first,
+                        );
+                        return LabSampleCard(
+                          sample: sample,
+                          onTap: () =>
+                              showLabOrderDetailSheet(context, parentOrder),
+                          onCollect: sample.id.isNotEmpty
+                              ? () => showCollectSampleSheet(
+                                  context, parentOrder, sample)
+                              : null,
+                          onReceive: sample.id.isNotEmpty
+                              ? () => showReceiveSampleSheet(
+                                  context, parentOrder, sample)
+                              : null,
+                        );
+                      },
                     ),
-                  ),
-                  const Positioned(
-                    bottom: 12,
-                    child: Text(
-                      'Align 1D/2D tube label in frame',
-                      style: TextStyle(color: Colors.white70, fontSize: 11),
-                    ),
-                  ),
-                ],
-              ),
             ),
-            const SizedBox(height: 14),
-            const Text(
-              'Simulated Scanner: Detected Barcode "8901234567890" (SMP-2026-0018)',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Barcode Recognized: SMP-2026-0018 (Aster Mulu - CBC)'),
-                  backgroundColor: AppTheme.success,
-                ),
-              );
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primary),
-            child: const Text('Confirm Specimen',
-                style: TextStyle(color: Colors.white)),
           ),
         ],
       ),
     );
   }
 }
-

@@ -268,17 +268,77 @@ class LabResultItem {
 
   factory LabResultItem.fromDto(Map<String, dynamic> json) {
     final pName = json['patientName'] as String? ?? 'Patient';
-    final rawTest = json['testName'] as String?;
-    String test = rawTest ?? '';
-    if (test.isEmpty && json['tests'] is List && (json['tests'] as List).isNotEmpty) {
-      final first = (json['tests'] as List).first;
-      if (first is Map) {
-        test = first['testName'] as String? ?? 'Lab Test';
-      } else {
-        test = first.toString();
+    final resultsList =
+        (json['results'] as List<dynamic>? ?? []).whereType<Map<String, dynamic>>().toList();
+    final requestedTests = (json['requestedTests'] as List<dynamic>? ?? [])
+        .whereType<Map<String, dynamic>>()
+        .toList();
+    final samplesList =
+        (json['samples'] as List<dynamic>? ?? []).whereType<Map<String, dynamic>>().toList();
+    final rawTests =
+        (json['tests'] as List<dynamic>? ?? []).toList();
+
+    String test = (json['testName'] as String?) ?? '';
+    String dept = (json['department'] as String?) ?? '';
+    String resultStr = (json['result'] as String?) ?? '';
+    String refRange = (json['referenceRange'] as String?) ?? '';
+
+    if (resultsList.isNotEmpty) {
+      if (test.isEmpty) {
+        test = resultsList
+            .map((r) => r['testName']?.toString() ?? '')
+            .where((s) => s.isNotEmpty)
+            .join(', ');
       }
+      if (dept.isEmpty) {
+        dept = resultsList.first['testCategory']?.toString() ?? '';
+      }
+      resultStr = resultsList.map((r) {
+        final name = r['testName']?.toString() ?? '';
+        final val = r['value']?.toString() ?? '';
+        final unit = r['unit']?.toString() ?? '';
+        return '$name: $val${unit.isNotEmpty ? ' $unit' : ''}'.trim();
+      }).join(' • ');
+      refRange = resultsList.first['referenceRange']?.toString() ?? 'Normal';
+    } else if (requestedTests.isNotEmpty) {
+      if (test.isEmpty) {
+        test = requestedTests
+            .map((t) => t['testName']?.toString() ?? '')
+            .where((s) => s.isNotEmpty)
+            .join(', ');
+      }
+      if (dept.isEmpty) {
+        dept = requestedTests.first['testCategory']?.toString() ?? '';
+      }
+    } else if (test.isEmpty && rawTests.isNotEmpty) {
+      final first = rawTests.first;
+      test = first is Map ? (first['testName'] as String? ?? 'Lab Test') : first.toString();
+    } else if (test.isEmpty && samplesList.isNotEmpty) {
+      test = '${samplesList.first['sampleType'] ?? 'Specimen'} Panel';
     }
     if (test.isEmpty) test = 'General Lab Order';
+    if (dept.isEmpty) dept = 'Laboratory';
+
+    final rawStatus = (json['status'] as String? ?? 'PENDING').toUpperCase();
+    final hasAbnormal = resultsList.any((r) => r['isAbnormal'] == true);
+    final allVerified =
+        resultsList.isNotEmpty && resultsList.every((r) => r['verifiedAt'] != null);
+    final String mappedStatus = hasAbnormal
+        ? 'Abnormal'
+        : (rawStatus == 'VERIFIED' || rawStatus == 'COMPLETED' || allVerified)
+            ? 'Completed'
+            : 'Pending';
+
+    if (resultStr.isEmpty) {
+      resultStr = rawStatus == 'IN_LAB'
+          ? 'Processing in Lab'
+          : rawStatus == 'RESULTED'
+              ? 'Awaiting verification'
+              : rawStatus;
+    }
+    if (refRange.isEmpty) refRange = '—';
+
+    final dateRaw = json['orderedAt'] as String? ?? json['createdAt'] as String?;
 
     return LabResultItem(
       id: json['id'] as String? ?? '',
@@ -287,13 +347,11 @@ class LabResultItem {
       avatar:
           'https://ui-avatars.com/api/?name=${Uri.encodeComponent(pName)}&size=150&background=dbeafe&color=1e40af',
       testName: test,
-      department: json['department'] as String? ?? 'Laboratory',
-      result: json['result'] as String? ?? 'Pending evaluation',
-      referenceRange: json['referenceRange'] as String? ?? 'Normal',
-      status: (json['status'] as String? ?? 'Pending'),
-      date: json['createdAt'] != null
-          ? (json['createdAt'] as String).split('T').first
-          : 'Today',
+      department: dept,
+      result: resultStr,
+      referenceRange: refRange,
+      status: mappedStatus,
+      date: dateRaw != null ? dateRaw.split('T').first : 'Today',
     );
   }
 }

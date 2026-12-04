@@ -52,9 +52,12 @@ function mapOrderToRows(order: LabOrderDTO): LabRow[] {
         patient: order.patientName,
         pid: order.patientPid,
         avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(order.patientName)}&size=80&background=e0e7ff&color=3730a3`,
-        test: order.samples.map((s) => s.sampleType).join(', ') || 'Lab Order',
-        department: 'Laboratory',
-        result: 'Processing in Lab',
+        test:
+          order.requestedTests?.map((t) => t.testName).join(', ') ||
+          order.samples.map((s) => s.sampleType).join(', ') ||
+          'Lab Order',
+        department: order.requestedTests?.[0]?.testCategory || 'Laboratory',
+        result: order.status === 'IN_LAB' ? 'Processing in Lab' : order.status,
         reference: '—',
         status: 'Pending',
         date: new Date(order.orderedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),

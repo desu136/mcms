@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   FlaskConical,
   TestTube2,
@@ -10,26 +11,20 @@ import {
   CheckCircle2,
   AlertTriangle,
   Calendar,
-  ChevronLeft,
-  ChevronRight,
   Scan,
   FileText,
   PlusCircle,
   Printer,
   History,
   Package,
-  Bell,
-  ArrowRightLeft,
   Activity,
   Layers,
   ClipboardList,
   ShieldAlert,
-  BarChart3,
-  Check,
   X,
-  Search,
   RefreshCw,
   Loader2,
+  ArrowRight,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -45,57 +40,32 @@ import {
   Legend,
 } from 'recharts';
 import { useAuth } from '../../lib/auth/auth-context';
-import { fetchLabOrders, recordLabResult } from '../../lib/api/clinical';
+import {
+  fetchLabOrders,
+  recordLabResult,
+  receiveLabSample,
+} from '../../lib/api/clinical';
+import {
+  getOrderPrimaryTest,
+  getOrderDepartment,
+  getErrorMessage,
+} from '../../components/lab/labHelpers';
 import type { LabOrderDTO } from '@mcms/contracts';
 
-/* ═══════════════════════════════════════════════════════════════
-   FALLBACK CHART / RECENT DATA FOR EMPTY TENANTS
-   ═══════════════════════════════════════════════════════════════ */
-
-const PROCESSING_OVERVIEW_DATA = [
-  { date: 'Day -6', completed: 8, pending: 4, inProcess: 2 },
-  { date: 'Day -5', completed: 12, pending: 5, inProcess: 4 },
-  { date: 'Day -4', completed: 15, pending: 6, inProcess: 5 },
-  { date: 'Day -3', completed: 14, pending: 8, inProcess: 4 },
-  { date: 'Day -2', completed: 11, pending: 6, inProcess: 6 },
-  { date: 'Yesterday', completed: 16, pending: 7, inProcess: 7 },
-  { date: 'Today', completed: 18, pending: 8, inProcess: 8 },
-];
-
-const SYSTEM_MESSAGES = [
-  {
-    id: 'msg-1',
-    title: 'Diagnostic laboratory operational',
-    detail: 'Specimen intake & analyzer interfaces active',
-    time: 'Now',
-    type: 'info',
-  },
-  {
-    id: 'msg-2',
-    title: 'Quality control verified',
-    detail: 'Daily calibration on hematology analyzer passed',
-    time: '08:00 AM',
-    type: 'success',
-  },
-  {
-    id: 'msg-3',
-    title: 'STAT protocol reminder',
-    detail: 'Emergency & Troponin requests require TAT < 45m',
-    time: '07:30 AM',
-    type: 'warning',
-  },
-];
-
-/* ═══════════════════════════════════════════════════════════════
-   BADGE PILL HELPER
-   ═══════════════════════════════════════════════════════════════ */
 function StatusPill({ status, variant }: { status: string; variant?: string }) {
-  const norm = variant || (
-    status === 'COMPLETED' || status === 'VERIFIED' ? 'emerald' :
-    status === 'ORDERED' || status === 'PENDING' ? 'amber' :
-    status === 'SAMPLE_COLLECTED' || status === 'IN_LAB' ? 'blue' :
-    status === 'ABNORMAL' || status === 'HIGH' || status === 'STAT' ? 'rose' : 'cyan'
-  );
+  const norm =
+    variant ||
+    (status === 'VERIFIED' || status === 'COMPLETED'
+      ? 'emerald'
+      : status === 'RESULTED'
+      ? 'purple'
+      : status === 'ORDERED' || status === 'PENDING'
+      ? 'amber'
+      : status === 'SAMPLE_COLLECTED' || status === 'IN_LAB'
+      ? 'blue'
+      : status === 'ABNORMAL' || status === 'HIGH' || status === 'STAT'
+      ? 'rose'
+      : 'cyan');
 
   const styles: Record<string, string> = {
     blue: 'bg-blue-50 text-blue-600 border border-blue-200/60',
@@ -117,115 +87,154 @@ function StatusPill({ status, variant }: { status: string; variant?: string }) {
   );
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   MAIN COMPONENT: LabDashboardPage
-   ═══════════════════════════════════════════════════════════════ */
 export default function LabDashboardPage() {
+  const router = useRouter();
   const { accessToken } = useAuth();
   const [orders, setOrders] = useState<LabOrderDTO[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Date Navigator
   const now = new Date();
-  const [calendarDate, setCalendarDate] = useState(
-    now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-  );
-  const [dayOfWeek, setDayOfWeek] = useState(
-    now.toLocaleDateString('en-US', { weekday: 'long' })
-  );
+  const calendarDate = now.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  const dayOfWeek = now.toLocaleDateString('en-US', { weekday: 'long' });
 
   // Modals & Forms
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannedCode, setScannedCode] = useState('');
-  const [enterResultModalOpen, setEnterResultModalOpen] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [matchedScanOrder, setMatchedScanOrder] = useState<LabOrderDTO | null>(null);
+  const [isReceivingScan, setIsReceivingScan] = useState(false);
 
-  // Quick Enter Result form state
+  const [enterResultModalOpen, setEnterResultModalOpen] = useState(false);
   const [selectedOrderId, setSelectedOrderId] = useState<string>('');
-  const [testParamName, setTestParamName] = useState('Complete Blood Count');
+  const [testParamName, setTestParamName] = useState('');
   const [testCategory, setTestCategory] = useState('Hematology');
   const [paramValue, setParamValue] = useState('');
-  const [paramUnit, setParamUnit] = useState('g/dL');
-  const [referenceRange, setReferenceRange] = useState('12.0 - 16.0');
+  const [paramUnit, setParamUnit] = useState('');
+  const [referenceRange, setReferenceRange] = useState('');
   const [isAbnormal, setIsAbnormal] = useState(false);
   const [clinicalNotes, setClinicalNotes] = useState('');
   const [isSubmittingResult, setIsSubmittingResult] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [resultFormError, setResultFormError] = useState<string | null>(null);
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(
+    null,
+  );
+
+  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 3500);
   };
 
-  // Load live orders
+  const activeOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) => o.status !== 'CANCELLED' && o.status !== 'VERIFIED',
+      ),
+    [orders],
+  );
+
   const loadOrders = useCallback(async () => {
     if (!accessToken) return;
     setIsLoading(true);
+    setLoadError(null);
     try {
       const data = await fetchLabOrders(accessToken);
       setOrders(data);
-      if (data.length > 0 && !selectedOrderId) {
-        setSelectedOrderId(data[0]!.id);
-      }
     } catch (err) {
-      console.error('Failed to load lab orders:', err);
+      setLoadError(getErrorMessage(err, 'Failed to load laboratory orders.'));
     } finally {
       setIsLoading(false);
     }
-  }, [accessToken, selectedOrderId]);
+  }, [accessToken]);
 
   useEffect(() => {
     void loadOrders();
   }, [loadOrders]);
 
+  useEffect(() => {
+    if (activeOrders.length > 0 && !activeOrders.some((o) => o.id === selectedOrderId)) {
+      const first = activeOrders[0]!;
+      setSelectedOrderId(first.id);
+      if (first.requestedTests && first.requestedTests.length > 0) {
+        setTestParamName(first.requestedTests[0]!.testName);
+        if (first.requestedTests[0]!.testCategory) {
+          setTestCategory(first.requestedTests[0]!.testCategory);
+        }
+      }
+    }
+  }, [activeOrders, selectedOrderId]);
+
+  const handleSelectOrderInModal = (orderId: string) => {
+    setSelectedOrderId(orderId);
+    setResultFormError(null);
+    const ord = activeOrders.find((o) => o.id === orderId);
+    if (ord?.requestedTests && ord.requestedTests.length > 0) {
+      const unentered =
+        ord.requestedTests.find(
+          (req) =>
+            !ord.results?.some(
+              (r) => r.testName.trim().toLowerCase() === req.testName.trim().toLowerCase(),
+            ),
+        ) ?? ord.requestedTests[0]!;
+      setTestParamName(unentered.testName);
+      if (unentered.testCategory) {
+        setTestCategory(unentered.testCategory);
+      }
+    }
+  };
+
   // Derived Metrics
-  const totalSamples = useMemo(() => {
-    return orders.reduce((sum, o) => sum + (o.samples?.length || 1), 0);
-  }, [orders]);
+  const totalSamples = useMemo(
+    () => orders.reduce((sum, o) => sum + (o.samples?.length || 0), 0),
+    [orders],
+  );
 
-  const pendingTests = useMemo(() => {
-    return orders.filter(
-      (o) => o.status === 'ORDERED' || o.status === 'PENDING'
-    ).length;
-  }, [orders]);
+  const pendingTests = useMemo(
+    () => orders.filter((o) => o.status === 'ORDERED').length,
+    [orders],
+  );
 
-  const inProcessing = useMemo(() => {
-    return orders.filter(
-      (o) =>
-        o.status === 'SAMPLE_COLLECTED' ||
-        o.status === 'IN_LAB' ||
-        o.status === 'IN_PROGRESS'
-    ).length;
-  }, [orders]);
+  const inProcessing = useMemo(
+    () =>
+      orders.filter(
+        (o) => o.status === 'SAMPLE_COLLECTED' || o.status === 'IN_LAB',
+      ).length,
+    [orders],
+  );
 
-  const completedTests = useMemo(() => {
-    return orders.filter(
-      (o) =>
-        o.status === 'RESULTED' ||
-        o.status === 'VERIFIED' ||
-        o.status === 'COMPLETED'
-    ).length;
-  }, [orders]);
+  const completedTests = useMemo(
+    () =>
+      orders.filter(
+        (o) => o.status === 'RESULTED' || o.status === 'VERIFIED',
+      ).length,
+    [orders],
+  );
 
-  const abnormalResultsCount = useMemo(() => {
-    return orders.filter((o) => o.results?.some((r) => r.isAbnormal)).length;
-  }, [orders]);
+  const abnormalResultsCount = useMemo(
+    () => orders.filter((o) => o.results?.some((r) => r.isAbnormal)).length,
+    [orders],
+  );
 
-  // 5 KPI Stat Cards
   const statCards = [
     {
       title: 'Total Samples',
       value: totalSamples,
-      change: 'Active',
+      change: 'Tracked',
       trend: 'up',
       label: 'specimens',
       icon: TestTube2,
     },
     {
-      title: 'Pending Tests',
+      title: 'Pending Intake',
       value: pendingTests,
-      change: 'Queued',
-      trend: pendingTests > 0 ? 'up' : 'down',
-      label: 'awaiting sample',
+      change: pendingTests > 0 ? 'Action Req' : 'Clear',
+      trend: pendingTests > 0 ? 'down' : 'up',
+      label: 'awaiting draw',
       icon: Clock,
     },
     {
@@ -233,15 +242,15 @@ export default function LabDashboardPage() {
       value: inProcessing,
       change: 'Active',
       trend: 'up',
-      label: 'in analyzer',
+      label: 'in lab bench',
       icon: Settings,
     },
     {
-      title: 'Completed Tests',
+      title: 'Resulted / Verified',
       value: completedTests,
       change: 'Ready',
       trend: 'up',
-      label: 'verified results',
+      label: 'with findings',
       icon: CheckCircle2,
     },
     {
@@ -254,22 +263,56 @@ export default function LabDashboardPage() {
     },
   ];
 
-  // Today's summary pie chart
-  const todaysSummaryData = [
-    { name: 'Completed', value: completedTests || 1, color: '#10b981' },
-    { name: 'In Process', value: inProcessing || 1, color: '#3b82f6' },
-    { name: 'Pending', value: pendingTests || 1, color: '#f59e0b' },
-    { name: 'Abnormal', value: abnormalResultsCount || 0, color: '#ef4444' },
-  ];
+  // Today's summary pie chart (real counts only)
+  const todaysSummaryData = useMemo(() => {
+    return [
+      { name: 'Resulted / Verified', value: completedTests, color: '#10b981' },
+      { name: 'In Lab / Collected', value: inProcessing, color: '#3b82f6' },
+      { name: 'Ordered / Pending', value: pendingTests, color: '#f59e0b' },
+      { name: 'Abnormal Flagged', value: abnormalResultsCount, color: '#ef4444' },
+    ].filter((d) => d.value > 0);
+  }, [completedTests, inProcessing, pendingTests, abnormalResultsCount]);
 
-  // Test Type distribution
+  // 7-Day Processing Telemetry computed from real orders
+  const processingOverviewData = useMemo(() => {
+    const days: { key: string; date: string; completed: number; pending: number; inProcess: number }[] = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      const key = d.toISOString().split('T')[0]!;
+      const label =
+        i === 0
+          ? 'Today'
+          : i === 1
+          ? 'Yesterday'
+          : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      days.push({ key, date: label, completed: 0, pending: 0, inProcess: 0 });
+    }
+
+    orders.forEach((o) => {
+      const key = o.orderedAt.split('T')[0];
+      const bucket = days.find((d) => d.key === key);
+      if (!bucket) return;
+      if (o.status === 'RESULTED' || o.status === 'VERIFIED') {
+        bucket.completed += 1;
+      } else if (o.status === 'SAMPLE_COLLECTED' || o.status === 'IN_LAB') {
+        bucket.inProcess += 1;
+      } else if (o.status === 'ORDERED') {
+        bucket.pending += 1;
+      }
+    });
+
+    return days;
+  }, [orders]);
+
+  // Test Category distribution from real orders
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     orders.forEach((o) => {
-      const cat = o.results?.[0]?.testCategory || o.samples?.[0]?.sampleType || 'General';
+      const cat = getOrderDepartment(o);
       counts[cat] = (counts[cat] || 0) + 1;
     });
-    const palette = ['#3b82f6', '#06b6d4', '#a855f7', '#f59e0b', '#10b981'];
+    const palette = ['#3b82f6', '#06b6d4', '#a855f7', '#f59e0b', '#10b981', '#ec4899'];
     return Object.entries(counts).map(([name, val], idx) => ({
       name,
       value: val,
@@ -277,20 +320,12 @@ export default function LabDashboardPage() {
     }));
   }, [orders]);
 
-  const testTypeData = categoryCounts.length > 0
-    ? categoryCounts
-    : [
-        { name: 'Hematology', value: 4, color: '#3b82f6' },
-        { name: 'Biochemistry', value: 3, color: '#06b6d4' },
-        { name: 'Microbiology', value: 2, color: '#a855f7' },
-        { name: 'Endocrinology', value: 1, color: '#f59e0b' },
-      ];
-
   // Submit Quick Result
   const handleSaveResult = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedOrderId || !paramValue.trim()) {
-      showToast('Please select a test order and provide a test finding value.');
+    setResultFormError(null);
+    if (!selectedOrderId || !testParamName.trim() || !paramValue.trim()) {
+      setResultFormError('Please select an active order, parameter name, and measured value.');
       return;
     }
     setIsSubmittingResult(true);
@@ -299,64 +334,119 @@ export default function LabDashboardPage() {
         selectedOrderId,
         {
           testName: testParamName.trim(),
-          testCategory: testCategory.trim(),
+          ...(testCategory.trim() ? { testCategory: testCategory.trim() } : {}),
           value: paramValue.trim(),
-          unit: paramUnit.trim(),
-          referenceRange: referenceRange.trim(),
+          ...(paramUnit.trim() ? { unit: paramUnit.trim() } : {}),
+          ...(referenceRange.trim() ? { referenceRange: referenceRange.trim() } : {}),
           isAbnormal,
           ...(clinicalNotes.trim() ? { notes: clinicalNotes.trim() } : {}),
         },
-        accessToken
+        accessToken,
       );
-      showToast('Test result recorded and attached to patient chart!');
+      showToast('Test result recorded and ready for verification.');
       setEnterResultModalOpen(false);
       setParamValue('');
       setClinicalNotes('');
+      setIsAbnormal(false);
       await loadOrders();
     } catch (err) {
-      console.error('Failed to record test result:', err);
-      showToast('Error saving test result. Please verify permissions.');
+      setResultFormError(
+        getErrorMessage(err, 'Failed to record laboratory result. Check order status or permissions.'),
+      );
     } finally {
       setIsSubmittingResult(false);
     }
   };
 
-  // Sample Barcode Verify
+  // Sample Barcode Lookup
   const handleVerifyBarcode = () => {
+    setScanError(null);
+    setMatchedScanOrder(null);
     const code = scannedCode.trim().toUpperCase();
-    if (!code) return;
+    if (!code) {
+      setScanError('Enter a sample barcode ID, order number, or patient PID.');
+      return;
+    }
     const found = orders.find(
       (o) =>
+        o.orderNumber.toUpperCase() === code ||
         o.orderNumber.toUpperCase().includes(code) ||
         o.samples?.some((s) => s.sampleId.toUpperCase().includes(code)) ||
-        o.patientPid.toUpperCase().includes(code)
+        o.patientPid.toUpperCase() === code,
     );
     if (found) {
-      showToast(`Specimen verified: Order ${found.orderNumber} for ${found.patientName}`);
-      setScannerOpen(false);
-      setScannedCode('');
+      setMatchedScanOrder(found);
     } else {
-      showToast(`Specimen ${code} verified in barcode accession registry.`);
-      setScannerOpen(false);
-      setScannedCode('');
+      setScanError(`No laboratory order or specimen matching "${code}" was found in this branch.`);
+    }
+  };
+
+  const handleReceiveMatchedSample = async () => {
+    if (!matchedScanOrder || !accessToken) return;
+    const targetSample =
+      matchedScanOrder.samples?.find(
+        (s) => s.status === 'COLLECTED' || s.status === 'PENDING',
+      ) ?? matchedScanOrder.samples?.[0];
+    if (!targetSample) {
+      setScanError('No specimen record found on this order.');
+      return;
+    }
+    setIsReceivingScan(true);
+    setScanError(null);
+    try {
+      const updated = await receiveLabSample(
+        matchedScanOrder.id,
+        targetSample.id,
+        {},
+        accessToken,
+      );
+      setMatchedScanOrder(updated);
+      showToast(`Specimen ${targetSample.sampleId} received at lab bench (IN_LAB).`);
+      await loadOrders();
+    } catch (err) {
+      setScanError(getErrorMessage(err, 'Failed to receive specimen into laboratory.'));
+    } finally {
+      setIsReceivingScan(false);
     }
   };
 
   return (
     <div className="min-h-screen w-full max-w-[1920px] mx-auto p-3 sm:p-5 lg:p-6 bg-[#F4F7FB] space-y-4">
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="fixed top-5 right-5 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold flex items-center gap-2 animate-in fade-in slide-in-from-top-3">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{toastMessage}</span>
+      {toast && (
+        <div
+          className={`fixed top-5 right-5 z-50 px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold flex items-center gap-2 animate-in fade-in slide-in-from-top-3 ${
+            toast.type === 'error'
+              ? 'bg-rose-600 text-white'
+              : 'bg-slate-900 text-white'
+          }`}
+        >
+          {toast.type === 'error' ? (
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          )}
+          <span>{toast.message}</span>
         </div>
       )}
 
-      {/* ── TOP SECTION: Main 2-Column Grid (Left: Header + 5 Stat Cards; Right: Today's Summary) ── */}
+      {loadError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            onClick={() => void loadOrders()}
+            className="px-3 py-1 rounded-lg bg-rose-600 text-white font-bold hover:bg-rose-700 transition"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {/* Top Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        {/* Left 8.5 Columns: Header Banner + 5 KPI Stat Cards */}
         <div className="lg:col-span-8 xl:col-span-8 2xl:col-span-9 flex flex-col justify-between space-y-4">
-          {/* Header Row */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-md shadow-blue-500/20">
@@ -377,12 +467,11 @@ export default function LabDashboardPage() {
                   </button>
                 </div>
                 <p className="text-xs text-slate-500 font-medium">
-                  Sample accessioning, analyzer telemetry, diagnostic result entry, and technologist releases.
+                  Sample accessioning, analyzer telemetry, diagnostic result entry, and technologist verification.
                 </p>
               </div>
             </div>
 
-            {/* Date Card */}
             <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs self-start sm:self-auto">
               <Calendar className="w-4 h-4 text-blue-600 shrink-0" />
               <div className="text-left">
@@ -396,7 +485,6 @@ export default function LabDashboardPage() {
             </div>
           </div>
 
-          {/* 5 KPI Stat Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 sm:gap-2.5 xl:gap-3">
             {statCards.map((card, idx) => (
               <div
@@ -429,7 +517,7 @@ export default function LabDashboardPage() {
           </div>
         </div>
 
-        {/* Right 3.5 Columns: Today's Summary Card */}
+        {/* Status Summary Card */}
         <div className="lg:col-span-4 xl:col-span-4 2xl:col-span-3">
           <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs h-full flex flex-col justify-between hover:shadow-xs transition">
             <div className="flex items-center justify-between mb-2">
@@ -444,91 +532,94 @@ export default function LabDashboardPage() {
               </Link>
             </div>
 
-            <div className="flex items-center gap-4 py-1">
-              {/* Donut Chart */}
-              <div className="relative w-28 h-28 shrink-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={todaysSummaryData}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={35}
-                      outerRadius={50}
-                      paddingAngle={3}
-                      dataKey="value"
-                      strokeWidth={0}
-                    >
-                      {todaysSummaryData.map((entry, i) => (
-                        <Cell key={i} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      formatter={(val: any, name: any) => [`${val}`, name]}
-                      contentStyle={{
-                        borderRadius: '12px',
-                        fontSize: '11px',
-                        fontWeight: 'bold',
-                      }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <span className="text-lg font-black text-slate-900 leading-none">
-                    {orders.length}
-                  </span>
-                  <span className="text-[9px] text-slate-400 font-medium leading-none mt-0.5">
-                    Orders
-                  </span>
-                </div>
+            {todaysSummaryData.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">
+                {isLoading ? 'Loading status...' : 'No lab orders recorded yet.'}
               </div>
-
-              {/* Legend List */}
-              <div className="space-y-1.5 flex-1 min-w-0 text-xs">
-                {todaysSummaryData.map((item) => (
-                  <div key={item.name} className="flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: item.color }}
+            ) : (
+              <div className="flex items-center gap-4 py-1">
+                <div className="relative w-28 h-28 shrink-0">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={todaysSummaryData}
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={35}
+                        outerRadius={50}
+                        paddingAngle={3}
+                        dataKey="value"
+                        strokeWidth={0}
+                      >
+                        {todaysSummaryData.map((entry, i) => (
+                          <Cell key={i} fill={entry.color} />
+                        ))}
+                      </Pie>
+                      <Tooltip
+                        formatter={(val: any, name: any) => [`${val}`, name]}
+                        contentStyle={{
+                          borderRadius: '12px',
+                          fontSize: '11px',
+                          fontWeight: 'bold',
+                        }}
                       />
-                      <span className="text-slate-600 font-medium truncate text-xs">
-                        {item.name}
-                      </span>
-                    </div>
-                    <span className="font-bold text-slate-900 shrink-0 text-xs">
-                      {item.value}
+                    </PieChart>
+                  </ResponsiveContainer>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                    <span className="text-lg font-black text-slate-900 leading-none">
+                      {orders.length}
+                    </span>
+                    <span className="text-[9px] text-slate-400 font-medium leading-none mt-0.5">
+                      Orders
                     </span>
                   </div>
-                ))}
+                </div>
+
+                <div className="space-y-1.5 flex-1 min-w-0 text-xs">
+                  {todaysSummaryData.map((item) => (
+                    <div key={item.name} className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: item.color }}
+                        />
+                        <span className="text-slate-600 font-medium truncate text-xs">
+                          {item.name}
+                        </span>
+                      </div>
+                      <span className="font-bold text-slate-900 shrink-0 text-xs">
+                        {item.value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* ── ROW 2: Left 2 Cards (Sample Processing + Test Type) | Right 1 Card (Recent Samples) ── */}
+      {/* Row 2 */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        {/* Left 8.5 Columns: 2 Cards */}
         <div className="lg:col-span-8 xl:col-span-8 2xl:col-span-9 grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Card 1: Sample Processing Overview */}
+          {/* Sample Processing Telemetry */}
           <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
             <div className="flex items-center justify-between mb-2">
               <div className="flex items-center gap-2">
                 <Activity className="w-4 h-4 text-blue-600" />
                 <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-                  Sample Processing Telemetry
+                  7-Day Order Volume Telemetry
                 </h3>
               </div>
               <span className="text-[11px] font-bold text-slate-500 bg-slate-50 px-2.5 py-0.5 rounded-lg border border-slate-200/80">
-                Live Analysis
+                Live DB
               </span>
             </div>
 
             <div className="w-full h-48 sm:h-52">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
-                  data={PROCESSING_OVERVIEW_DATA}
+                  data={processingOverviewData}
                   margin={{ top: 10, right: 10, left: -22, bottom: 0 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
@@ -539,7 +630,7 @@ export default function LabDashboardPage() {
                     tickLine={false}
                   />
                   <YAxis
-                    domain={[0, 30]}
+                    allowDecimals={false}
                     tick={{ fontSize: 10, fill: '#94a3b8', fontWeight: 500 }}
                     axisLine={false}
                     tickLine={false}
@@ -562,7 +653,7 @@ export default function LabDashboardPage() {
                   <Line
                     type="monotone"
                     dataKey="completed"
-                    name="Completed"
+                    name="Resulted/Verified"
                     stroke="#10b981"
                     strokeWidth={2.5}
                     dot={{ r: 3, fill: '#10b981' }}
@@ -570,7 +661,7 @@ export default function LabDashboardPage() {
                   <Line
                     type="monotone"
                     dataKey="pending"
-                    name="Pending"
+                    name="Pending Draw"
                     stroke="#f59e0b"
                     strokeWidth={2.5}
                     dot={{ r: 3, fill: '#f59e0b' }}
@@ -578,7 +669,7 @@ export default function LabDashboardPage() {
                   <Line
                     type="monotone"
                     dataKey="inProcess"
-                    name="In Process"
+                    name="In Lab"
                     stroke="#3b82f6"
                     strokeWidth={2.5}
                     dot={{ r: 3, fill: '#3b82f6' }}
@@ -588,7 +679,7 @@ export default function LabDashboardPage() {
             </div>
           </div>
 
-          {/* Card 2: Test Type Distribution */}
+          {/* Diagnostic Category Distribution */}
           <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
             <div className="flex items-center gap-2 mb-2">
               <Layers className="w-4 h-4 text-blue-600" />
@@ -597,73 +688,79 @@ export default function LabDashboardPage() {
               </h3>
             </div>
 
-            <div className="flex items-center gap-4 py-2">
-              <div className="relative w-36 h-36 shrink-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={testTypeData}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={42}
-                      outerRadius={60}
-                      paddingAngle={3}
-                      dataKey="value"
-                      strokeWidth={0}
-                    >
-                      {testTypeData.map((entry, i) => (
-                        <Cell key={i} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      formatter={(val: any, name: any) => [`${val} tests`, name]}
-                      contentStyle={{
-                        borderRadius: '12px',
-                        fontSize: '11px',
-                        fontWeight: 'bold',
-                      }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <span className="text-xl font-black text-slate-900 leading-none">
-                    {orders.length}
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-medium leading-none mt-0.5">
-                    Orders
-                  </span>
-                </div>
+            {categoryCounts.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-400">
+                {isLoading ? 'Loading categories...' : 'No diagnostic categories recorded yet.'}
               </div>
-
-              <div className="space-y-2 flex-1 min-w-0 text-xs">
-                {testTypeData.map((item) => (
-                  <div key={item.name} className="flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: item.color }}
+            ) : (
+              <div className="flex items-center gap-4 py-2">
+                <div className="relative w-36 h-36 shrink-0">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={categoryCounts}
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={42}
+                        outerRadius={60}
+                        paddingAngle={3}
+                        dataKey="value"
+                        strokeWidth={0}
+                      >
+                        {categoryCounts.map((entry, i) => (
+                          <Cell key={i} fill={entry.color} />
+                        ))}
+                      </Pie>
+                      <Tooltip
+                        formatter={(val: any, name: any) => [`${val} orders`, name]}
+                        contentStyle={{
+                          borderRadius: '12px',
+                          fontSize: '11px',
+                          fontWeight: 'bold',
+                        }}
                       />
-                      <span className="text-slate-700 font-medium truncate text-xs">
-                        {item.name}
-                      </span>
-                    </div>
-                    <span className="font-bold text-slate-900 shrink-0 text-xs">
-                      {item.value}
+                    </PieChart>
+                  </ResponsiveContainer>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                    <span className="text-xl font-black text-slate-900 leading-none">
+                      {orders.length}
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-medium leading-none mt-0.5">
+                      Orders
                     </span>
                   </div>
-                ))}
+                </div>
+
+                <div className="space-y-2 flex-1 min-w-0 text-xs">
+                  {categoryCounts.map((item) => (
+                    <div key={item.name} className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: item.color }}
+                        />
+                        <span className="text-slate-700 font-medium truncate text-xs">
+                          {item.name}
+                        </span>
+                      </div>
+                      <span className="font-bold text-slate-900 shrink-0 text-xs">
+                        {item.value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
 
-        {/* Right 3.5 Columns: Recent Samples Table */}
+        {/* Recent Accessioned Samples */}
         <div className="lg:col-span-4 xl:col-span-4 2xl:col-span-3">
           <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs h-full flex flex-col justify-between hover:shadow-xs transition">
             <div>
               <div className="flex items-center justify-between mb-3">
                 <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-                  Recent Accessioned Samples
+                  Recent Lab Samples
                 </h3>
                 <Link
                   href="/lab/samples"
@@ -687,14 +784,18 @@ export default function LabDashboardPage() {
                     {orders.length === 0 ? (
                       <tr>
                         <td colSpan={4} className="py-6 text-center text-slate-400 text-xs">
-                          No lab orders recorded yet.
+                          {isLoading ? 'Loading samples...' : 'No lab orders recorded yet.'}
                         </td>
                       </tr>
                     ) : (
                       orders.slice(0, 5).map((order) => {
                         const sample = order.samples?.[0];
                         return (
-                          <tr key={order.id} className="hover:bg-slate-50/70 transition">
+                          <tr
+                            key={order.id}
+                            onClick={() => router.push(`/lab/tests?orderId=${encodeURIComponent(order.id)}`)}
+                            className="hover:bg-slate-50/70 transition cursor-pointer"
+                          >
                             <td className="py-2 font-mono font-medium text-blue-600 text-[11px] whitespace-nowrap">
                               {sample?.sampleId || order.orderNumber}
                             </td>
@@ -702,7 +803,7 @@ export default function LabDashboardPage() {
                               {order.patientName}
                             </td>
                             <td className="py-2 text-slate-600 text-[11px] whitespace-nowrap">
-                              {sample?.sampleType || 'Blood'}
+                              {sample?.sampleType || '—'}
                             </td>
                             <td className="py-2 text-right whitespace-nowrap">
                               <StatusPill status={order.status} />
@@ -719,18 +820,17 @@ export default function LabDashboardPage() {
         </div>
       </div>
 
-      {/* ── ROW 3: Left 2 Cards (Pending Tests & Tasks + Test Result Alerts) | Right: Quick Actions ── */}
+      {/* Row 3 */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        {/* Left 8.5 Columns: 2 Cards */}
         <div className="lg:col-span-8 xl:col-span-8 2xl:col-span-9 grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Card 1: Pending Tests & Tasks */}
+          {/* Pending Diagnostic Workorders */}
           <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between mb-3">
                 <div className="flex items-center gap-2">
                   <ClipboardList className="w-4 h-4 text-blue-600" />
                   <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-                    Pending Diagnostic Workorders
+                    Active Diagnostic Workorders
                   </h3>
                 </div>
                 <Link
@@ -747,37 +847,41 @@ export default function LabDashboardPage() {
                     <tr className="border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                       <th className="pb-2 font-bold text-left">Priority</th>
                       <th className="pb-2 font-bold">Patient</th>
-                      <th className="pb-2 font-bold">Order #</th>
+                      <th className="pb-2 font-bold">Test / Order</th>
                       <th className="pb-2 font-bold text-right">Doctor</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-50">
-                    {orders.filter((o) => o.status !== 'VERIFIED' && o.status !== 'COMPLETED').length === 0 ? (
+                    {activeOrders.length === 0 ? (
                       <tr>
                         <td colSpan={4} className="py-6 text-center text-slate-400 text-xs">
-                          All orders processed and verified!
+                          {isLoading ? 'Loading queue...' : 'All orders processed and verified!'}
                         </td>
                       </tr>
                     ) : (
-                      orders
-                        .filter((o) => o.status !== 'VERIFIED' && o.status !== 'COMPLETED')
-                        .slice(0, 5)
-                        .map((o) => (
-                          <tr key={o.id} className="hover:bg-slate-50/70 transition">
-                            <td className="py-2 whitespace-nowrap">
-                              <StatusPill status={o.priority} />
-                            </td>
-                            <td className="py-2 font-semibold text-slate-800 text-[11px] truncate max-w-[110px]">
-                              {o.patientName}
-                            </td>
-                            <td className="py-2 font-mono text-slate-600 text-[11px] whitespace-nowrap">
+                      activeOrders.slice(0, 5).map((o) => (
+                        <tr
+                          key={o.id}
+                          onClick={() => router.push(`/lab/tests?orderId=${encodeURIComponent(o.id)}`)}
+                          className="hover:bg-slate-50/70 transition cursor-pointer"
+                        >
+                          <td className="py-2 whitespace-nowrap">
+                            <StatusPill status={o.priority} />
+                          </td>
+                          <td className="py-2 font-semibold text-slate-800 text-[11px] truncate max-w-[110px]">
+                            {o.patientName}
+                          </td>
+                          <td className="py-2 text-slate-600 text-[11px] truncate max-w-[140px]">
+                            <span className="font-mono text-blue-600 font-semibold mr-1">
                               {o.orderNumber}
-                            </td>
-                            <td className="py-2 text-right text-slate-500 font-medium text-[11px] truncate max-w-[100px]">
-                              {o.orderingDoctorName || 'Attending Physician'}
-                            </td>
-                          </tr>
-                        ))
+                            </span>
+                            {getOrderPrimaryTest(o)}
+                          </td>
+                          <td className="py-2 text-right text-slate-500 font-medium text-[11px] truncate max-w-[100px]">
+                            {o.orderingDoctorName || 'Attending'}
+                          </td>
+                        </tr>
+                      ))
                     )}
                   </tbody>
                 </table>
@@ -785,7 +889,7 @@ export default function LabDashboardPage() {
             </div>
           </div>
 
-          {/* Card 2: Test Result Alerts */}
+          {/* Abnormal Findings Alerts */}
           <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between mb-3">
@@ -815,8 +919,9 @@ export default function LabDashboardPage() {
                     .map((o) => {
                       const ab = o.results?.find((r) => r.isAbnormal);
                       return (
-                        <div
+                        <Link
                           key={o.id}
+                          href={`/lab/results?orderId=${encodeURIComponent(o.id)}`}
                           className="flex items-start gap-3 p-2 rounded-xl border border-rose-100 bg-rose-50/40 hover:bg-rose-50 transition"
                         >
                           <div className="w-8 h-8 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
@@ -824,13 +929,13 @@ export default function LabDashboardPage() {
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="text-xs font-bold text-rose-800 leading-tight">
-                              {ab?.testName || 'Diagnostic Test'}: {ab?.value} {ab?.unit || ''} (Abnormal)
+                              {ab?.testName}: {ab?.value} {ab?.unit || ''} (Abnormal)
                             </div>
                             <div className="text-[11px] text-slate-600 font-medium mt-0.5 truncate">
                               {o.patientName} ({o.patientPid}) • Ref: {ab?.referenceRange || 'Standard'}
                             </div>
                           </div>
-                        </div>
+                        </Link>
                       );
                     })
                 )}
@@ -839,7 +944,7 @@ export default function LabDashboardPage() {
           </div>
         </div>
 
-        {/* Right 3.5 Columns: Quick Actions Grid (2x3) */}
+        {/* Quick Actions */}
         <div className="lg:col-span-4 xl:col-span-4 2xl:col-span-3">
           <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs h-full flex flex-col justify-between hover:shadow-xs transition">
             <div>
@@ -852,16 +957,24 @@ export default function LabDashboardPage() {
 
               <div className="grid grid-cols-2 gap-2.5">
                 <button
-                  onClick={() => setScannerOpen(true)}
+                  onClick={() => {
+                    setScanError(null);
+                    setMatchedScanOrder(null);
+                    setScannerOpen(true);
+                  }}
                   className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-blue-50/70 hover:border-blue-200 text-slate-700 hover:text-blue-700 text-xs font-bold transition shadow-2xs group text-left cursor-pointer"
                 >
                   <Scan className="w-4 h-4 text-blue-600 shrink-0 group-hover:scale-110 transition-transform" />
-                  <span className="leading-tight">Scan Sample Barcode</span>
+                  <span className="leading-tight">Lookup Barcode</span>
                 </button>
 
                 <button
-                  onClick={() => setEnterResultModalOpen(true)}
-                  className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-emerald-50/70 hover:border-emerald-200 text-slate-700 hover:text-emerald-700 text-xs font-bold transition shadow-2xs group text-left cursor-pointer"
+                  onClick={() => {
+                    setResultFormError(null);
+                    setEnterResultModalOpen(true);
+                  }}
+                  disabled={activeOrders.length === 0}
+                  className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-emerald-50/70 hover:border-emerald-200 text-slate-700 hover:text-emerald-700 text-xs font-bold transition shadow-2xs group text-left cursor-pointer disabled:opacity-50"
                 >
                   <FileText className="w-4 h-4 text-emerald-600 shrink-0 group-hover:scale-110 transition-transform" />
                   <span className="leading-tight">Enter Test Result</span>
@@ -880,7 +993,7 @@ export default function LabDashboardPage() {
                   className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-purple-50/70 hover:border-purple-200 text-slate-700 hover:text-purple-700 text-xs font-bold transition shadow-2xs group text-left"
                 >
                   <Printer className="w-4 h-4 text-purple-600 shrink-0 group-hover:scale-110 transition-transform" />
-                  <span className="leading-tight">Verify &amp; Print Report</span>
+                  <span className="leading-tight">Verify &amp; Print</span>
                 </Link>
 
                 <Link
@@ -888,7 +1001,7 @@ export default function LabDashboardPage() {
                   className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-amber-50/70 hover:border-amber-200 text-slate-700 hover:text-amber-700 text-xs font-bold transition shadow-2xs group text-left"
                 >
                   <History className="w-4 h-4 text-amber-600 shrink-0 group-hover:scale-110 transition-transform" />
-                  <span className="leading-tight">Patient Lab History</span>
+                  <span className="leading-tight">Patient Lookup</span>
                 </Link>
 
                 <Link
@@ -896,7 +1009,7 @@ export default function LabDashboardPage() {
                   className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-rose-50/70 hover:border-rose-200 text-slate-700 hover:text-rose-700 text-xs font-bold transition shadow-2xs group text-left"
                 >
                   <Package className="w-4 h-4 text-rose-600 shrink-0 group-hover:scale-110 transition-transform" />
-                  <span className="leading-tight">Test Orders Queue</span>
+                  <span className="leading-tight">Lab Request Queue</span>
                 </Link>
               </div>
             </div>
@@ -904,7 +1017,7 @@ export default function LabDashboardPage() {
         </div>
       </div>
 
-      {/* ── MODAL 1: Scan Barcode Simulation Modal ── */}
+      {/* Modal 1: Barcode Sample Lookup & Receive */}
       {scannerOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl w-full max-w-md p-6 shadow-2xl border border-slate-100 space-y-4">
@@ -914,8 +1027,8 @@ export default function LabDashboardPage() {
                   <Scan className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-slate-900 text-sm">Scan Sample Barcode</h3>
-                  <p className="text-[11px] text-slate-400">Position barcode or enter sample ID</p>
+                  <h3 className="font-extrabold text-slate-900 text-sm">Lookup Specimen Barcode</h3>
+                  <p className="text-[11px] text-slate-400">Verify sample ID, order #, or patient PID</p>
                 </div>
               </div>
               <button
@@ -926,36 +1039,77 @@ export default function LabDashboardPage() {
               </button>
             </div>
 
-            <div className="bg-slate-950 rounded-xl p-8 flex flex-col items-center justify-center text-white relative overflow-hidden">
-              <div className="w-48 h-28 border-2 border-dashed border-cyan-400 rounded-lg flex items-center justify-center relative">
-                <span className="w-full h-0.5 bg-red-500 absolute top-1/2 -translate-y-1/2 shadow-[0_0_10px_#ef4444] animate-pulse" />
-                <span className="text-xs text-slate-300 font-medium">Align barcode here</span>
-              </div>
-            </div>
-
             <div className="space-y-2">
-              <label className="text-xs font-bold text-slate-700">Sample ID or Order #</label>
+              <label className="text-xs font-bold text-slate-700">Sample Barcode ID or Order #</label>
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="e.g. SMP-001 or LAB-000001"
+                  placeholder="e.g. SMP-2026-0018 or LAB-2026-0042"
                   value={scannedCode}
                   onChange={(e) => setScannedCode(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleVerifyBarcode()}
                   className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
                 />
                 <button
                   onClick={handleVerifyBarcode}
                   className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-500/25 cursor-pointer"
                 >
-                  Verify
+                  Lookup
                 </button>
               </div>
             </div>
+
+            {scanError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                {scanError}
+              </div>
+            )}
+
+            {matchedScanOrder && (
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono font-bold text-blue-600">
+                    {matchedScanOrder.orderNumber}
+                  </span>
+                  <StatusPill status={matchedScanOrder.status} />
+                </div>
+                <div>
+                  <div className="font-bold text-slate-900">
+                    {matchedScanOrder.patientName} ({matchedScanOrder.patientPid})
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {getOrderPrimaryTest(matchedScanOrder)}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  {matchedScanOrder.samples?.some(
+                    (s) => s.status === 'COLLECTED' || s.status === 'PENDING',
+                  ) && (
+                    <button
+                      onClick={() => void handleReceiveMatchedSample()}
+                      disabled={isReceivingScan}
+                      className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {isReceivingScan && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>Receive in Lab</span>
+                    </button>
+                  )}
+                  <Link
+                    href={`/lab/tests?orderId=${encodeURIComponent(matchedScanOrder.id)}`}
+                    onClick={() => setScannerOpen(false)}
+                    className="flex-1 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center justify-center gap-1.5"
+                  >
+                    <span>Open Order</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* ── MODAL 2: Enter Test Result Modal ── */}
+      {/* Modal 2: Enter Test Result */}
       {enterResultModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <form
@@ -981,20 +1135,26 @@ export default function LabDashboardPage() {
               </button>
             </div>
 
+            {resultFormError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                {resultFormError}
+              </div>
+            )}
+
             <div className="space-y-3 text-xs">
               <div>
-                <label className="font-bold text-slate-700">Select Test Order</label>
+                <label className="font-bold text-slate-700">Select Active Test Order</label>
                 <select
                   value={selectedOrderId}
-                  onChange={(e) => setSelectedOrderId(e.target.value)}
+                  onChange={(e) => handleSelectOrderInModal(e.target.value)}
                   className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 font-medium bg-slate-50 text-slate-800 focus:outline-none cursor-pointer"
                 >
-                  {orders.length === 0 ? (
-                    <option value="">No active orders in clinic</option>
+                  {activeOrders.length === 0 ? (
+                    <option value="">No active orders available</option>
                   ) : (
-                    orders.map((o) => (
+                    activeOrders.map((o) => (
                       <option key={o.id} value={o.id}>
-                        {o.orderNumber} • {o.patientName} ({o.patientPid}) • {o.priority}
+                        {o.orderNumber} • {o.patientName} ({o.patientPid}) • {o.status}
                       </option>
                     ))
                   )}
@@ -1043,7 +1203,7 @@ export default function LabDashboardPage() {
                     type="text"
                     value={paramUnit}
                     onChange={(e) => setParamUnit(e.target.value)}
-                    placeholder="e.g. g/dL, mg/dL"
+                    placeholder="e.g. g/dL"
                     className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200"
                   />
                 </div>
@@ -1078,7 +1238,7 @@ export default function LabDashboardPage() {
                   rows={2}
                   value={clinicalNotes}
                   onChange={(e) => setClinicalNotes(e.target.value)}
-                  placeholder="Specimen condition, analyzer calibration notes, comments..."
+                  placeholder="Specimen condition, analyzer calibration notes, observations..."
                   className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200"
                 />
               </div>

@@ -1,453 +1,614 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../../../core/api/api_client.dart';
+import '../../../../core/auth/auth_provider.dart';
 import 'lab_models.dart';
 
-/// Repository providing lab technician mock data and state management.
-/// Designed for offline-first operation with local caching.
-class LabRepository {
-  // ─── Profile ──────────────────────────────────────────────────────────────
+const _kCachedOrders = 'mcms_mobile_lab_cache_orders_v1';
+const _kCachedPatients = 'mcms_mobile_lab_cache_patients_v1';
+const _kLocalInventory = 'mcms_mobile_lab_inventory_v1';
+const _kLocalQc = 'mcms_mobile_lab_qc_v1';
 
-  static const currentTechnician = LabTechProfile(
-    name: 'Dawit Tadesse',
-    role: 'Senior Medical Laboratory Technologist',
-    department: 'Clinical Pathology & Hematology',
-    email: 'dawit.tadesse@mcms.health',
-    phone: '+251 912 345 678',
-    hospital: 'Tikur Anbessa Specialized Hospital',
-    employeeId: 'EMP-LAB-019',
-    shift: 'Morning (07:30 - 16:00)',
-    unreadNotifications: 3,
-    pendingSync: 0,
-  );
-
-  // ─── KPIs ─────────────────────────────────────────────────────────────────
-
-  static LabKpis get kpis => const LabKpis(
-        totalTestsToday: 148,
-        pendingAnalysis: 24,
-        samplesCollected: 62,
-        verifiedResults: 118,
-        criticalAlerts: 3,
-        avgTurnaroundHours: 1.8,
-      );
-
-  // ─── Test Orders ──────────────────────────────────────────────────────────
-
-  static final List<LabTestOrder> initialOrders = [
-    const LabTestOrder(
-      id: 'ord-101',
-      orderNumber: 'ORD-2026-1048',
-      patientName: 'Aster Mulu',
-      patientPid: 'PID-001024',
-      patientRoom: 'Room 3A-01',
-      patientAge: 28,
-      patientGender: 'Female',
-      testName: 'Complete Blood Count (CBC)',
-      testCode: 'CBC',
-      department: 'Hematology',
-      priority: LabPriority.stat,
-      status: LabOrderStatus.inAnalysis,
-      orderedAt: '08:30 AM',
-      orderingDoctor: 'Dr. Tesfaye Alemu',
-      sampleId: 'SMP-2026-0018',
-    ),
-    const LabTestOrder(
-      id: 'ord-102',
-      orderNumber: 'ORD-2026-1049',
-      patientName: 'Abebe Assefa',
-      patientPid: 'PID-001087',
-      patientRoom: 'Outpatient Clinic',
-      patientAge: 29,
-      patientGender: 'Male',
-      testName: 'Random Blood Sugar (RBS)',
-      testCode: 'RBS',
-      department: 'Biochemistry',
-      priority: LabPriority.urgent,
-      status: LabOrderStatus.pending,
-      orderedAt: '09:15 AM',
-      orderingDoctor: 'Dr. Hanna Girma',
-      sampleId: 'SMP-2026-0021',
-    ),
-    const LabTestOrder(
-      id: 'ord-103',
-      orderNumber: 'ORD-2026-1050',
-      patientName: 'Tigist Alemu',
-      patientPid: 'PID-001045',
-      patientRoom: 'Emergency Ward',
-      patientAge: 35,
-      patientGender: 'Female',
-      testName: 'Liver Function Tests (LFT)',
-      testCode: 'LFT',
-      department: 'Biochemistry',
-      priority: LabPriority.routine,
-      status: LabOrderStatus.collected,
-      orderedAt: '09:40 AM',
-      orderingDoctor: 'Dr. Tesfaye Alemu',
-      sampleId: 'SMP-2026-0024',
-    ),
-    const LabTestOrder(
-      id: 'ord-104',
-      orderNumber: 'ORD-2026-1051',
-      patientName: 'Kebede Chala',
-      patientPid: 'PID-001092',
-      patientRoom: 'Ward 2-B',
-      patientAge: 52,
-      patientGender: 'Male',
-      testName: 'Blood Culture & Sensitivity',
-      testCode: 'BCS',
-      department: 'Microbiology',
-      priority: LabPriority.stat,
-      status: LabOrderStatus.inAnalysis,
-      orderedAt: '07:50 AM',
-      orderingDoctor: 'Dr. Biruk Bekele',
-      sampleId: 'SMP-2026-0015',
-    ),
-    const LabTestOrder(
-      id: 'ord-105',
-      orderNumber: 'ORD-2026-1052',
-      patientName: 'Meron Tadesse',
-      patientPid: 'PID-001064',
-      patientRoom: 'ICU Bed 4',
-      patientAge: 44,
-      patientGender: 'Female',
-      testName: 'Kidney Function Tests (KFT)',
-      testCode: 'KFT',
-      department: 'Biochemistry',
-      priority: LabPriority.stat,
-      status: LabOrderStatus.verified,
-      orderedAt: '07:20 AM',
-      orderingDoctor: 'Dr. Hanna Girma',
-      sampleId: 'SMP-2026-0012',
-    ),
+String formatLabDateTime(String? iso) {
+  if (iso == null || iso.isEmpty) return '—';
+  final dt = DateTime.tryParse(iso);
+  if (dt == null) return iso;
+  final local = dt.toLocal();
+  const months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
   ];
-
-  // ─── Samples ──────────────────────────────────────────────────────────────
-
-  static final List<LabSample> initialSamples = [
-    const LabSample(
-      id: 'smp-1',
-      sampleId: 'SMP-2026-0018',
-      barcode: '8901234567890',
-      patientName: 'Aster Mulu',
-      patientPid: 'PID-001024',
-      specimenType: 'Whole Blood',
-      tubeColor: 'Lavender (EDTA)',
-      testName: 'CBC',
-      department: 'Hematology',
-      collectionTime: '08:45 AM',
-      collectedBy: 'Dawit Tadesse',
-      status: LabSampleStatus.receivedInLab,
-      notes: 'Bedside sample collected; no hemolysis.',
-    ),
-    const LabSample(
-      id: 'smp-2',
-      sampleId: 'SMP-2026-0021',
-      barcode: '8901234567891',
-      patientName: 'Abebe Assefa',
-      patientPid: 'PID-001087',
-      specimenType: 'Fluoride Plasma',
-      tubeColor: 'Grey (Sodium Fluoride)',
-      testName: 'RBS',
-      department: 'Biochemistry',
-      collectionTime: '09:20 AM',
-      collectedBy: 'Sister Almaz',
-      status: LabSampleStatus.collected,
-      notes: 'Fasting specimen from outpatient clinic.',
-    ),
-    const LabSample(
-      id: 'smp-3',
-      sampleId: 'SMP-2026-0024',
-      barcode: '8901234567892',
-      patientName: 'Tigist Alemu',
-      patientPid: 'PID-001045',
-      specimenType: 'Serum',
-      tubeColor: 'Gold (SST Gel)',
-      testName: 'LFT & Enzymes',
-      department: 'Biochemistry',
-      collectionTime: '09:55 AM',
-      collectedBy: 'Dawit Tadesse',
-      status: LabSampleStatus.receivedInLab,
-    ),
-    const LabSample(
-      id: 'smp-4',
-      sampleId: 'SMP-2026-0015',
-      barcode: '8901234567893',
-      patientName: 'Kebede Chala',
-      patientPid: 'PID-001092',
-      specimenType: 'Blood Culture Bottle',
-      tubeColor: 'Aerobic Bottle (Green)',
-      testName: 'Blood Culture',
-      department: 'Microbiology',
-      collectionTime: '08:10 AM',
-      collectedBy: 'Dr. Biruk Bekele',
-      status: LabSampleStatus.processed,
-      notes: 'Incubating in BacT/ALERT system.',
-    ),
-  ];
-
-  // ─── Test Results ─────────────────────────────────────────────────────────
-
-  static final List<LabTestResult> initialResults = [
-    const LabTestResult(
-      id: 'res-1',
-      resultId: 'RES-2026-0048',
-      sampleId: 'SMP-2026-0018',
-      orderId: 'ORD-2026-1048',
-      patientName: 'Aster Mulu',
-      patientPid: 'PID-001024',
-      testName: 'Complete Blood Count (CBC)',
-      department: 'Hematology',
-      resultSummary: 'WBC 7.4 ×10⁹/L • Hb 6.4 g/dL (Critical)',
-      status: ResultStatus.critical,
-      completedAt: 'Today, 09:30 AM',
-      doctorNotes: 'Critical low hemoglobin flag triggered. Immediate transfusion alert sent to attending physician Dr. Tesfaye.',
-      parameters: [
-        LabMeasuredParam(name: 'White Blood Cells (WBC)', value: '7.4', unit: '×10⁹/L', referenceRange: '4.0 - 11.0', flag: 'Normal'),
-        LabMeasuredParam(name: 'Hemoglobin (Hb)', value: '6.4', unit: 'g/dL', referenceRange: '12.0 - 16.0', flag: 'Critical'),
-        LabMeasuredParam(name: 'Hematocrit (Hct)', value: '21.5', unit: '%', referenceRange: '36.0 - 48.0', flag: 'Low'),
-        LabMeasuredParam(name: 'Platelets (PLT)', value: '235', unit: '×10³/µL', referenceRange: '150 - 450', flag: 'Normal'),
-        LabMeasuredParam(name: 'RBC Count', value: '2.8', unit: '×10⁶/µL', referenceRange: '3.8 - 5.2', flag: 'Low'),
-      ],
-    ),
-    const LabTestResult(
-      id: 'res-2',
-      resultId: 'RES-2026-0049',
-      sampleId: 'SMP-2026-0021',
-      orderId: 'ORD-2026-1049',
-      patientName: 'Abebe Assefa',
-      patientPid: 'PID-001087',
-      testName: 'Random Blood Sugar (RBS)',
-      department: 'Biochemistry',
-      resultSummary: 'Glucose: 112 mg/dL (Normal)',
-      status: ResultStatus.verified,
-      completedAt: 'Today, 09:45 AM',
-      verifiedBy: 'Dawit Tadesse',
-      verifiedAt: 'Today, 09:50 AM',
-      doctorNotes: 'Glycemic control within normal target range.',
-      parameters: [
-        LabMeasuredParam(name: 'Random Blood Glucose', value: '112', unit: 'mg/dL', referenceRange: '70 - 140', flag: 'Normal'),
-      ],
-    ),
-    const LabTestResult(
-      id: 'res-3',
-      resultId: 'RES-2026-0050',
-      sampleId: 'SMP-2026-0012',
-      orderId: 'ORD-2026-1052',
-      patientName: 'Meron Tadesse',
-      patientPid: 'PID-001064',
-      testName: 'Kidney Function Tests (KFT)',
-      department: 'Biochemistry',
-      resultSummary: 'Serum Creatinine: 2.4 mg/dL (High)',
-      status: ResultStatus.abnormal,
-      completedAt: 'Today, 08:35 AM',
-      verifiedBy: 'Dawit Tadesse',
-      verifiedAt: 'Today, 08:45 AM',
-      doctorNotes: 'Elevated creatinine. Recommend nephrology follow-up.',
-      parameters: [
-        LabMeasuredParam(name: 'Serum Creatinine', value: '2.4', unit: 'mg/dL', referenceRange: '0.6 - 1.2', flag: 'High'),
-        LabMeasuredParam(name: 'Blood Urea Nitrogen (BUN)', value: '38', unit: 'mg/dL', referenceRange: '7 - 20', flag: 'High'),
-        LabMeasuredParam(name: 'eGFR', value: '28', unit: 'mL/min/1.73m²', referenceRange: '> 60', flag: 'Low'),
-      ],
-    ),
-  ];
-
-  // ─── Panic Alerts ─────────────────────────────────────────────────────────
-
-  static final List<LabPanicAlert> initialAlerts = [
-    const LabPanicAlert(
-      id: 'pa-1',
-      title: 'Critical Hemoglobin Level',
-      parameter: 'Hemoglobin (Hb)',
-      value: '6.4 g/dL',
-      referenceRange: '12.0 - 16.0 g/dL',
-      patientName: 'Aster Mulu',
-      patientPid: 'PID-001024',
-      doctorName: 'Dr. Tesfaye Alemu',
-      timestamp: '09:32 AM',
-      isAcknowledged: false,
-    ),
-    const LabPanicAlert(
-      id: 'pa-2',
-      title: 'Severe Hypoglycemia Warning',
-      parameter: 'Blood Glucose',
-      value: '38 mg/dL',
-      referenceRange: '70 - 140 mg/dL',
-      patientName: 'Hagos Fisseha',
-      patientPid: 'PID-001031',
-      doctorName: 'Dr. Hanna Girma',
-      timestamp: '08:15 AM',
-      isAcknowledged: true,
-    ),
-  ];
-
-  // ─── Inventory ────────────────────────────────────────────────────────────
-
-  static final List<LabInventoryItem> initialInventory = [
-    const LabInventoryItem(
-      id: 'inv-1',
-      name: 'EDTA Vacutainer Tubes (3mL)',
-      category: 'Phlebotomy Supplies',
-      lotNumber: 'LOT-EDTA-2026A',
-      currentStock: 350,
-      minimumThreshold: 100,
-      unit: 'Tubes',
-      expiryDate: 'Dec 2027',
-      daysToExpiry: 410,
-    ),
-    const LabInventoryItem(
-      id: 'inv-2',
-      name: 'Mindray CBC Reagent Pack (Diff Lyse)',
-      category: 'Hematology Reagents',
-      lotNumber: 'LOT-LYS-9912',
-      currentStock: 4,
-      minimumThreshold: 5,
-      unit: 'Bottles (20L)',
-      expiryDate: 'Nov 28, 2026',
-      daysToExpiry: 19,
-    ),
-    const LabInventoryItem(
-      id: 'inv-3',
-      name: 'Glucose Hexokinase Reagent',
-      category: 'Chemistry Reagents',
-      lotNumber: 'LOT-GLU-4401',
-      currentStock: 12,
-      minimumThreshold: 6,
-      unit: 'Kits (500 tests)',
-      expiryDate: 'Jan 2027',
-      daysToExpiry: 60,
-    ),
-  ];
+  final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
+  final min = local.minute.toString().padLeft(2, '0');
+  final ampm = local.hour >= 12 ? 'PM' : 'AM';
+  return '${months[local.month - 1]} ${local.day}, $hour:$min $ampm';
 }
 
-// ─── Riverpod State Providers ─────────────────────────────────────────────────
+String formatGenderLabel(String? g) {
+  if (g == null || g.trim().isEmpty) return 'Not recorded';
+  final u = g.trim().toUpperCase();
+  if (u == 'M' || u == 'MALE') return 'Male';
+  if (u == 'F' || u == 'FEMALE') return 'Female';
+  if (u == 'O' || u == 'OTHER') return 'Other';
+  return g;
+}
+
+// ─── Lab State ────────────────────────────────────────────────────────────────
+
+class LabState {
+  final List<LabTestOrder> orders;
+  final List<LabPatientRecord> patients;
+  final bool isLoading;
+  final bool isSubmitting;
+  final bool isUsingCachedData;
+  final String? error;
+  final DateTime? lastSyncedAt;
+
+  const LabState({
+    this.orders = const [],
+    this.patients = const [],
+    this.isLoading = false,
+    this.isSubmitting = false,
+    this.isUsingCachedData = false,
+    this.error,
+    this.lastSyncedAt,
+  });
+
+  LabState copyWith({
+    List<LabTestOrder>? orders,
+    List<LabPatientRecord>? patients,
+    bool? isLoading,
+    bool? isSubmitting,
+    bool? isUsingCachedData,
+    String? error,
+    bool clearError = false,
+    DateTime? lastSyncedAt,
+  }) {
+    return LabState(
+      orders: orders ?? this.orders,
+      patients: patients ?? this.patients,
+      isLoading: isLoading ?? this.isLoading,
+      isSubmitting: isSubmitting ?? this.isSubmitting,
+      isUsingCachedData: isUsingCachedData ?? this.isUsingCachedData,
+      error: clearError ? null : (error ?? this.error),
+      lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
+    );
+  }
+
+  List<LabOrderSampleItem> get samples {
+    final list = <LabOrderSampleItem>[];
+    for (final o in orders) {
+      if (o.samples.isNotEmpty) {
+        list.addAll(o.samples);
+      } else {
+        list.add(LabOrderSampleItem(
+          id: o.id,
+          orderId: o.id,
+          orderNumber: o.orderNumber,
+          sampleId: o.orderNumber,
+          sampleType: o.requestedTests.isNotEmpty
+              ? o.requestedTests.first.sampleType
+              : 'Blood',
+          patientId: o.patientId,
+          patientName: o.patientName,
+          patientPid: o.patientPid,
+          testName: o.primaryTestName,
+          department: o.department,
+          status: o.status == LabOrderStatus.cancelled
+              ? LabSampleStatus.rejected
+              : LabSampleStatus.pendingCollection,
+          priority: o.priority,
+        ));
+      }
+    }
+    return list;
+  }
+
+  List<LabOrderResultItem> get results {
+    return orders.expand((o) => o.results).toList();
+  }
+
+  List<LabPanicAlert> get abnormalAlerts {
+    final alerts = <LabPanicAlert>[];
+    for (final o in orders) {
+      if (o.status == LabOrderStatus.cancelled) continue;
+      for (final r in o.results) {
+        if (r.isAbnormal) {
+          alerts.add(LabPanicAlert(
+            id: r.id,
+            orderId: o.id,
+            orderNumber: o.orderNumber,
+            title: 'Abnormal ${r.testName}',
+            parameter: r.testName,
+            value: '${r.value}${r.unit.isNotEmpty ? ' ${r.unit}' : ''}',
+            referenceRange:
+                r.referenceRange.isNotEmpty ? r.referenceRange : 'See reference',
+            patientName: o.patientName,
+            patientPid: o.patientPid,
+            doctorName: o.orderingDoctor,
+            timestamp: formatLabDateTime(r.performedAt),
+            isVerified: r.isVerified,
+          ));
+        }
+      }
+    }
+    return alerts;
+  }
+
+  LabKpis get kpis {
+    final active =
+        orders.where((o) => o.status != LabOrderStatus.cancelled).toList();
+    return LabKpis(
+      totalOrders: active.length,
+      pendingDraw: active.where((o) => o.status == LabOrderStatus.pending).length,
+      collectedWaitingBench:
+          active.where((o) => o.status == LabOrderStatus.collected).length,
+      inLabCount: active.where((o) => o.status == LabOrderStatus.inLab).length,
+      awaitingVerification:
+          active.where((o) => o.status == LabOrderStatus.resulted).length,
+      verifiedResults:
+          active.where((o) => o.status == LabOrderStatus.verified).length,
+      abnormalCount: active.where((o) => o.hasAbnormal).length,
+      statCount: active
+          .where((o) =>
+              (o.priority == LabPriority.stat ||
+                  o.priority == LabPriority.urgent) &&
+              o.status != LabOrderStatus.verified)
+          .length,
+    );
+  }
+}
+
+// ─── Lab State Notifier ───────────────────────────────────────────────────────
+
+class LabNotifier extends StateNotifier<LabState> {
+  final MobileApiClient _apiClient;
+
+  LabNotifier(this._apiClient) : super(const LabState()) {
+    _hydrateFromCache();
+  }
+
+  Future<void> _hydrateFromCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final ordersRaw = prefs.getString(_kCachedOrders);
+      final patientsRaw = prefs.getString(_kCachedPatients);
+
+      List<LabTestOrder> cachedOrders = [];
+      List<LabPatientRecord> cachedPatients = [];
+      if (ordersRaw != null && ordersRaw.isNotEmpty) {
+        final decoded = jsonDecode(ordersRaw) as List<dynamic>;
+        cachedOrders = decoded
+            .whereType<Map<String, dynamic>>()
+            .map(LabTestOrder.fromDto)
+            .toList();
+      }
+      if (patientsRaw != null && patientsRaw.isNotEmpty) {
+        final decoded = jsonDecode(patientsRaw) as List<dynamic>;
+        cachedPatients = decoded
+            .whereType<Map<String, dynamic>>()
+            .map(LabPatientRecord.fromDto)
+            .toList();
+      }
+      if (cachedOrders.isNotEmpty || cachedPatients.isNotEmpty) {
+        state = state.copyWith(
+          orders: cachedOrders,
+          patients: cachedPatients,
+          isUsingCachedData: true,
+        );
+      }
+    } catch (e) {
+      debugPrint('[LabRepo] Cache hydrate failed: $e');
+    }
+  }
+
+  Future<void> loadFromApi() async {
+    state = state.copyWith(isLoading: true, clearError: true);
+    try {
+      final results = await Future.wait<dynamic>([
+        _apiClient.getLabOrders(),
+        _apiClient.getPatients(limit: 100),
+      ]);
+
+      final rawOrders = results[0] as List<dynamic>;
+      final patMap = results[1] as Map<String, dynamic>;
+      final rawPatients = (patMap['data'] as List<dynamic>?) ?? [];
+
+      final parsedOrders = rawOrders
+          .whereType<Map<String, dynamic>>()
+          .map(LabTestOrder.fromDto)
+          .toList();
+      final parsedPatients = rawPatients
+          .whereType<Map<String, dynamic>>()
+          .map(LabPatientRecord.fromDto)
+          .toList();
+
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_kCachedOrders, jsonEncode(rawOrders));
+        await prefs.setString(_kCachedPatients, jsonEncode(rawPatients));
+      } catch (_) {}
+
+      state = state.copyWith(
+        orders: parsedOrders,
+        patients: parsedPatients,
+        isLoading: false,
+        isUsingCachedData: false,
+        clearError: true,
+        lastSyncedAt: DateTime.now(),
+      );
+    } catch (e) {
+      final msg = e.toString().replaceFirst('Exception: ', '');
+      state = state.copyWith(
+        isLoading: false,
+        isUsingCachedData: state.orders.isNotEmpty,
+        error: msg,
+      );
+    }
+  }
+
+  void _replaceOrderFromDto(Map<String, dynamic> dto) {
+    final updated = LabTestOrder.fromDto(dto);
+    final list = [...state.orders];
+    final idx = list.indexWhere((o) => o.id == updated.id);
+    if (idx >= 0) {
+      list[idx] = updated;
+    } else {
+      list.insert(0, updated);
+    }
+    state = state.copyWith(orders: list, lastSyncedAt: DateTime.now());
+  }
+
+  Future<LabTestOrder> collectSample(
+    String orderId,
+    String sampleId, {
+    required String sampleType,
+    required String sampleBarcode,
+    String? tubeType,
+  }) async {
+    if (state.isSubmitting) {
+      throw Exception('Another laboratory action is already in progress.');
+    }
+    state = state.copyWith(isSubmitting: true, clearError: true);
+    try {
+      final dto = await _apiClient.collectLabSample(orderId, sampleId, {
+        'sampleId': sampleBarcode.trim(),
+        'sampleType': sampleType.trim(),
+        if (tubeType != null && tubeType.trim().isNotEmpty)
+          'tubeType': tubeType.trim(),
+      });
+      _replaceOrderFromDto(dto);
+      return LabTestOrder.fromDto(dto);
+    } finally {
+      state = state.copyWith(isSubmitting: false);
+    }
+  }
+
+  Future<LabTestOrder> receiveSample(
+    String orderId,
+    String sampleId, {
+    String? notes,
+  }) async {
+    if (state.isSubmitting) {
+      throw Exception('Another laboratory action is already in progress.');
+    }
+    state = state.copyWith(isSubmitting: true, clearError: true);
+    try {
+      final dto = await _apiClient.receiveLabSample(
+        orderId,
+        sampleId,
+        notes != null && notes.trim().isNotEmpty
+            ? {'notes': notes.trim()}
+            : const <String, dynamic>{},
+      );
+      _replaceOrderFromDto(dto);
+      return LabTestOrder.fromDto(dto);
+    } finally {
+      state = state.copyWith(isSubmitting: false);
+    }
+  }
+
+  Future<LabTestOrder> recordResult(
+    String orderId, {
+    required String testName,
+    String? testCategory,
+    required String value,
+    String? unit,
+    String? referenceRange,
+    required bool isAbnormal,
+    String? notes,
+  }) async {
+    if (state.isSubmitting) {
+      throw Exception('Another laboratory action is already in progress.');
+    }
+    state = state.copyWith(isSubmitting: true, clearError: true);
+    try {
+      final dto = await _apiClient.recordLabResult(orderId, {
+        'testName': testName.trim(),
+        if (testCategory != null && testCategory.trim().isNotEmpty)
+          'testCategory': testCategory.trim(),
+        'value': value.trim(),
+        if (unit != null && unit.trim().isNotEmpty) 'unit': unit.trim(),
+        if (referenceRange != null && referenceRange.trim().isNotEmpty)
+          'referenceRange': referenceRange.trim(),
+        'isAbnormal': isAbnormal,
+        if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+      });
+      _replaceOrderFromDto(dto);
+      return LabTestOrder.fromDto(dto);
+    } finally {
+      state = state.copyWith(isSubmitting: false);
+    }
+  }
+
+  Future<LabTestOrder> updateResult(
+    String orderId,
+    String resultId, {
+    required String testName,
+    String? testCategory,
+    required String value,
+    String? unit,
+    String? referenceRange,
+    required bool isAbnormal,
+    String? notes,
+  }) async {
+    if (state.isSubmitting) {
+      throw Exception('Another laboratory action is already in progress.');
+    }
+    state = state.copyWith(isSubmitting: true, clearError: true);
+    try {
+      final dto = await _apiClient.updateLabResult(orderId, resultId, {
+        'testName': testName.trim(),
+        if (testCategory != null && testCategory.trim().isNotEmpty)
+          'testCategory': testCategory.trim(),
+        'value': value.trim(),
+        if (unit != null && unit.trim().isNotEmpty) 'unit': unit.trim(),
+        if (referenceRange != null && referenceRange.trim().isNotEmpty)
+          'referenceRange': referenceRange.trim(),
+        'isAbnormal': isAbnormal,
+        if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+      });
+      _replaceOrderFromDto(dto);
+      return LabTestOrder.fromDto(dto);
+    } finally {
+      state = state.copyWith(isSubmitting: false);
+    }
+  }
+
+  Future<LabTestOrder> verifyResult(String orderId, String resultId) async {
+    if (state.isSubmitting) {
+      throw Exception('Another laboratory action is already in progress.');
+    }
+    state = state.copyWith(isSubmitting: true, clearError: true);
+    try {
+      final dto = await _apiClient.verifyLabResult(orderId, resultId);
+      _replaceOrderFromDto(dto);
+      return LabTestOrder.fromDto(dto);
+    } finally {
+      state = state.copyWith(isSubmitting: false);
+    }
+  }
+
+  Future<LabTestOrder> verifyAllResults(String orderId) async {
+    if (state.isSubmitting) {
+      throw Exception('Another laboratory action is already in progress.');
+    }
+    state = state.copyWith(isSubmitting: true, clearError: true);
+    try {
+      final dto = await _apiClient.verifyAllLabResults(orderId);
+      _replaceOrderFromDto(dto);
+      return LabTestOrder.fromDto(dto);
+    } finally {
+      state = state.copyWith(isSubmitting: false);
+    }
+  }
+
+  Future<LabTestOrder> updateOrderStatusOrNotes(
+    String orderId, {
+    String? status,
+    String? clinicalNotes,
+  }) async {
+    if (state.isSubmitting) {
+      throw Exception('Another laboratory action is already in progress.');
+    }
+    state = state.copyWith(isSubmitting: true, clearError: true);
+    try {
+      final dto = await _apiClient.updateLabOrder(orderId, {
+        if (status != null) 'status': status,
+        if (clinicalNotes != null) 'clinicalNotes': clinicalNotes,
+      });
+      _replaceOrderFromDto(dto);
+      return LabTestOrder.fromDto(dto);
+    } finally {
+      state = state.copyWith(isSubmitting: false);
+    }
+  }
+
+  Future<LabTestOrder> createOrder({
+    required String patientId,
+    required String testName,
+    required String testCategory,
+    required String sampleType,
+    String priority = 'ROUTINE',
+    String? clinicalNotes,
+  }) async {
+    if (state.isSubmitting) {
+      throw Exception('Another laboratory action is already in progress.');
+    }
+    state = state.copyWith(isSubmitting: true, clearError: true);
+    try {
+      final dto = await _apiClient.createLabOrder({
+        'patientId': patientId,
+        'priority': priority,
+        if (clinicalNotes != null && clinicalNotes.trim().isNotEmpty)
+          'clinicalNotes': clinicalNotes.trim(),
+        'tests': [
+          {
+            'testName': testName.trim(),
+            'testCategory': testCategory.trim(),
+            'sampleType': sampleType.trim(),
+          }
+        ],
+      });
+      _replaceOrderFromDto(dto);
+      return LabTestOrder.fromDto(dto);
+    } finally {
+      state = state.copyWith(isSubmitting: false);
+    }
+  }
+}
+
+final labProvider = StateNotifierProvider<LabNotifier, LabState>((ref) {
+  final client = ref.watch(apiClientProvider);
+  return LabNotifier(client);
+});
 
 final labProfileProvider = Provider<LabTechProfile>((ref) {
-  return LabRepository.currentTechnician;
+  final auth = ref.watch(authProvider);
+  final labState = ref.watch(labProvider);
+  final user = auth.user;
+  final alerts = labState.abnormalAlerts.length +
+      labState.orders
+          .where((o) =>
+              o.status == LabOrderStatus.resulted ||
+              (o.priority == LabPriority.stat &&
+                  o.status != LabOrderStatus.verified &&
+                  o.status != LabOrderStatus.cancelled))
+          .length;
+
+  return LabTechProfile(
+    name: (user?.displayName.isNotEmpty == true)
+        ? user!.displayName
+        : 'Lab Technician',
+    role: user?.jobTitle ?? user?.role ?? 'LAB_TECHNICIAN',
+    department: user?.department ?? 'Clinical Laboratory',
+    email: user?.email ?? '',
+    phone: user?.phoneNumber ?? '—',
+    hospital: user?.tenantName ?? 'MCMS Clinic',
+    employeeId: user?.employeeNumber ?? '—',
+    shift: 'Active Shift',
+    unreadNotifications: alerts,
+    pendingSync: 0,
+  );
 });
 
-final labKpisProvider = Provider<LabKpis>((ref) {
-  return LabRepository.kpis;
-});
+bool userCanCreateLabOrder(AuthUser? user) {
+  if (user == null) return false;
+  if (user.permissions.contains('lab:orders:create')) return true;
+  final role = user.role.toUpperCase();
+  return role == 'DOCTOR' || role == 'CLINIC_ADMIN' || role == 'SUPER_ADMIN';
+}
 
-class LabOrdersNotifier extends StateNotifier<List<LabTestOrder>> {
-  LabOrdersNotifier() : super(LabRepository.initialOrders);
+// ─── Local Bench Inventory & QC Notifiers (SharedPreferences, No Mock Data) ───
 
-  void addOrder(LabTestOrder order) {
-    state = [order, ...state];
+class LabInventoryNotifier extends StateNotifier<List<LabInventoryItem>> {
+  LabInventoryNotifier() : super(const []) {
+    _load();
   }
 
-  void updateOrderStatus(String orderId, LabOrderStatus newStatus) {
+  Future<void> _load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kLocalInventory);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw) as List<dynamic>;
+        state = decoded
+            .whereType<Map<String, dynamic>>()
+            .map(LabInventoryItem.fromJson)
+            .toList();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persist() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _kLocalInventory,
+        jsonEncode(state.map((e) => e.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> addItem(LabInventoryItem item) async {
+    state = [item, ...state];
+    await _persist();
+  }
+
+  Future<void> adjustStock(String id, int delta) async {
     state = [
-      for (final order in state)
-        if (order.id == orderId)
-          LabTestOrder(
-            id: order.id,
-            orderNumber: order.orderNumber,
-            patientName: order.patientName,
-            patientPid: order.patientPid,
-            patientRoom: order.patientRoom,
-            patientAge: order.patientAge,
-            patientGender: order.patientGender,
-            testName: order.testName,
-            testCode: order.testCode,
-            department: order.department,
-            priority: order.priority,
-            status: newStatus,
-            orderedAt: order.orderedAt,
-            orderingDoctor: order.orderingDoctor,
-            sampleId: order.sampleId,
+      for (final item in state)
+        if (item.id == id)
+          LabInventoryItem(
+            id: item.id,
+            name: item.name,
+            category: item.category,
+            lotNumber: item.lotNumber,
+            currentStock: (item.currentStock + delta).clamp(0, 99999),
+            minimumThreshold: item.minimumThreshold,
+            unit: item.unit,
+            expiryDate: item.expiryDate,
           )
         else
-          order
+          item
     ];
+    await _persist();
+  }
+
+  Future<void> removeItem(String id) async {
+    state = state.where((i) => i.id != id).toList();
+    await _persist();
   }
 }
 
-final labOrdersProvider =
-    StateNotifierProvider<LabOrdersNotifier, List<LabTestOrder>>((ref) {
-  return LabOrdersNotifier();
+final labInventoryProvider =
+    StateNotifierProvider<LabInventoryNotifier, List<LabInventoryItem>>((ref) {
+  return LabInventoryNotifier();
 });
 
-class LabSamplesNotifier extends StateNotifier<List<LabSample>> {
-  LabSamplesNotifier() : super(LabRepository.initialSamples);
-
-  void addSample(LabSample sample) {
-    state = [sample, ...state];
+class LabQcNotifier extends StateNotifier<List<LabAnalyzerQcItem>> {
+  LabQcNotifier() : super(const []) {
+    _load();
   }
 
-  void updateSampleStatus(String sampleId, LabSampleStatus newStatus) {
-    state = [
-      for (final s in state)
-        if (s.id == sampleId)
-          LabSample(
-            id: s.id,
-            sampleId: s.sampleId,
-            barcode: s.barcode,
-            patientName: s.patientName,
-            patientPid: s.patientPid,
-            specimenType: s.specimenType,
-            tubeColor: s.tubeColor,
-            testName: s.testName,
-            department: s.department,
-            collectionTime: s.collectionTime,
-            collectedBy: s.collectedBy,
-            status: newStatus,
-            notes: s.notes,
-          )
-        else
-          s
-    ];
-  }
-}
-
-final labSamplesProvider =
-    StateNotifierProvider<LabSamplesNotifier, List<LabSample>>((ref) {
-  return LabSamplesNotifier();
-});
-
-class LabResultsNotifier extends StateNotifier<List<LabTestResult>> {
-  LabResultsNotifier() : super(LabRepository.initialResults);
-
-  void verifyAndReleaseResult(String resultId, String technicianName) {
-    state = [
-      for (final r in state)
-        if (r.id == resultId)
-          LabTestResult(
-            id: r.id,
-            resultId: r.resultId,
-            sampleId: r.sampleId,
-            orderId: r.orderId,
-            patientName: r.patientName,
-            patientPid: r.patientPid,
-            testName: r.testName,
-            department: r.department,
-            resultSummary: r.resultSummary,
-            status: ResultStatus.verified,
-            completedAt: r.completedAt,
-            verifiedBy: technicianName,
-            verifiedAt: 'Just now',
-            doctorNotes: r.doctorNotes,
-            parameters: r.parameters,
-          )
-        else
-          r
-    ];
+  Future<void> _load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kLocalQc);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw) as List<dynamic>;
+        state = decoded
+            .whereType<Map<String, dynamic>>()
+            .map(LabAnalyzerQcItem.fromJson)
+            .toList();
+      }
+    } catch (_) {}
   }
 
-  void addResult(LabTestResult result) {
-    state = [result, ...state];
+  Future<void> _persist() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _kLocalQc,
+        jsonEncode(state.map((e) => e.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> addLog(LabAnalyzerQcItem item) async {
+    state = [item, ...state];
+    await _persist();
+  }
+
+  Future<void> removeLog(String id) async {
+    state = state.where((q) => q.id != id).toList();
+    await _persist();
   }
 }
 
-final labResultsProvider =
-    StateNotifierProvider<LabResultsNotifier, List<LabTestResult>>((ref) {
-  return LabResultsNotifier();
+final labQcProvider =
+    StateNotifierProvider<LabQcNotifier, List<LabAnalyzerQcItem>>((ref) {
+  return LabQcNotifier();
 });
-
-final labPanicAlertsProvider = Provider<List<LabPanicAlert>>((ref) {
-  return LabRepository.initialAlerts;
-});
-
-final labInventoryProvider = Provider<List<LabInventoryItem>>((ref) {
-  return LabRepository.initialInventory;
-});
-

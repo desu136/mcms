@@ -5,8 +5,11 @@ import type {
   UpdatePrescriptionRequest,
   LabOrderDTO,
   CreateLabOrderRequest,
+  UpdateLabOrderRequest,
   CollectSampleRequest,
+  ReceiveSampleRequest,
   RecordLabResultRequest,
+  UpdateLabResultRequest,
   VitalReadingDTO,
   CreateVitalReadingRequest,
   NursingTaskDTO,
@@ -58,6 +61,18 @@ export async function fetchLabOrderById(id: string, token: string | null): Promi
   return apiRequest<LabOrderDTO>(`lab-orders/${encodeURIComponent(id)}`, { token, method: 'GET' });
 }
 
+export async function updateLabOrder(
+  id: string,
+  data: UpdateLabOrderRequest,
+  token: string | null,
+): Promise<LabOrderDTO> {
+  return apiRequest<LabOrderDTO>(`lab-orders/${encodeURIComponent(id)}`, {
+    token,
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  });
+}
+
 export async function collectLabSample(
   labOrderId: string,
   sampleId: string,
@@ -66,6 +81,18 @@ export async function collectLabSample(
 ): Promise<LabOrderDTO> {
   return apiRequest<LabOrderDTO>(
     `lab-orders/${encodeURIComponent(labOrderId)}/samples/${encodeURIComponent(sampleId)}/collect`,
+    { token, method: 'POST', body: JSON.stringify(data) },
+  );
+}
+
+export async function receiveLabSample(
+  labOrderId: string,
+  sampleId: string,
+  data: ReceiveSampleRequest,
+  token: string | null,
+): Promise<LabOrderDTO> {
+  return apiRequest<LabOrderDTO>(
+    `lab-orders/${encodeURIComponent(labOrderId)}/samples/${encodeURIComponent(sampleId)}/receive`,
     { token, method: 'POST', body: JSON.stringify(data) },
   );
 }
@@ -82,6 +109,22 @@ export async function recordLabResult(
   });
 }
 
+export async function updateLabResult(
+  labOrderId: string,
+  resultId: string,
+  data: UpdateLabResultRequest,
+  token: string | null,
+): Promise<LabOrderDTO> {
+  return apiRequest<LabOrderDTO>(
+    `lab-orders/${encodeURIComponent(labOrderId)}/results/${encodeURIComponent(resultId)}`,
+    {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    },
+  );
+}
+
 export async function verifyLabResult(
   labOrderId: string,
   resultId: string,
@@ -90,6 +133,16 @@ export async function verifyLabResult(
   return apiRequest<LabOrderDTO>(
     `lab-orders/${encodeURIComponent(labOrderId)}/results/${encodeURIComponent(resultId)}/verify`,
     { token, method: 'PATCH' },
+  );
+}
+
+export async function verifyAllLabResults(
+  labOrderId: string,
+  token: string | null,
+): Promise<LabOrderDTO> {
+  return apiRequest<LabOrderDTO>(
+    `lab-orders/${encodeURIComponent(labOrderId)}/verify`,
+    { token, method: 'POST' },
   );
 }
 

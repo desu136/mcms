@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../data/lab_models.dart';
+import '../../data/lab_repository.dart';
 
 class LabOrderCard extends StatelessWidget {
   final LabTestOrder order;
@@ -41,9 +42,11 @@ class LabOrderCard extends StatelessWidget {
       case LabOrderStatus.pending:
         return 'Pending Specimen';
       case LabOrderStatus.collected:
-        return 'Sample Collected';
-      case LabOrderStatus.inAnalysis:
-        return 'In Analyzer Run';
+        return 'Collected (Await Bench)';
+      case LabOrderStatus.inLab:
+        return 'In Lab Bench';
+      case LabOrderStatus.resulted:
+        return 'Resulted (Await Verify)';
       case LabOrderStatus.verified:
         return 'Verified & Released';
       case LabOrderStatus.cancelled:
@@ -51,8 +54,27 @@ class LabOrderCard extends StatelessWidget {
     }
   }
 
+  String get _actionLabel {
+    switch (order.status) {
+      case LabOrderStatus.pending:
+        return 'Collect Sample';
+      case LabOrderStatus.collected:
+        return 'Receive in Lab';
+      case LabOrderStatus.inLab:
+        return 'Enter Result';
+      case LabOrderStatus.resulted:
+        return 'Verify & Release';
+      case LabOrderStatus.verified:
+      case LabOrderStatus.cancelled:
+        return 'View Details';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final ageLabel = order.patientAge != null ? '${order.patientAge}y' : 'Age N/A';
+    final genderLabel = formatGenderLabel(order.patientGender);
+
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -61,7 +83,9 @@ class LabOrderCard extends StatelessWidget {
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppTheme.border),
+          border: Border.all(
+            color: order.hasAbnormal ? const Color(0xFFFECDD3) : AppTheme.border,
+          ),
           boxShadow: [
             BoxShadow(
               color: Colors.black.withValues(alpha: 0.02),
@@ -73,11 +97,9 @@ class LabOrderCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Top Row: Patient Info + Priority Tag
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Patient Avatar
                 Container(
                   width: 40,
                   height: 40,
@@ -103,6 +125,8 @@ class LabOrderCard extends StatelessWidget {
                     children: [
                       Text(
                         order.patientName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
@@ -111,7 +135,9 @@ class LabOrderCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${order.patientPid} • ${order.patientAge}y • ${order.patientRoom}',
+                        '${order.patientPid} • $ageLabel • $genderLabel',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 12,
                           color: AppTheme.textSecondary,
@@ -120,9 +146,9 @@ class LabOrderCard extends StatelessWidget {
                     ],
                   ),
                 ),
+                const SizedBox(width: 8),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
                     color: _priorityBg,
                     borderRadius: BorderRadius.circular(8),
@@ -139,121 +165,133 @@ class LabOrderCard extends StatelessWidget {
                 ),
               ],
             ),
-
             const SizedBox(height: 12),
             const Divider(color: AppTheme.borderLight, height: 1),
             const SizedBox(height: 12),
-
-            // Middle Row: Test Name & Department
+            Text(
+              order.primaryTestName,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: AppTheme.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 4),
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        order.testName,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          color: AppTheme.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Row(
-                        children: [
-                          Icon(Icons.biotech_rounded,
-                              size: 14, color: AppTheme.cyan),
-                          const SizedBox(width: 4),
-                          Text(
-                            order.department,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: AppTheme.textSecondary,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '•  ${order.orderedAt}',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: AppTheme.textMuted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
+                const Icon(Icons.biotech_rounded, size: 14, color: AppTheme.cyan),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    '${order.department} • ${order.orderNumber} • ${formatLabDateTime(order.orderedAt)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: AppTheme.textSecondary,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
               ],
             ),
-
+            if (order.patientAllergies != null &&
+                order.patientAllergies!.trim().isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF1F2),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  'Allergy: ${order.patientAllergies}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFFBE123C),
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
-
-            // Status bar + Action button
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: order.status == LabOrderStatus.verified
-                        ? AppTheme.successLight
-                        : AppTheme.surfaceMuted,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        order.status == LabOrderStatus.verified
-                            ? Icons.check_circle_rounded
-                            : Icons.hourglass_top_rounded,
-                        size: 13,
-                        color: order.status == LabOrderStatus.verified
-                            ? AppTheme.success
-                            : AppTheme.textSecondary,
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        _statusLabel,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: order.status == LabOrderStatus.verified
+                          ? AppTheme.successLight
+                          : order.hasAbnormal
+                              ? AppTheme.dangerLight
+                              : AppTheme.surfaceMuted,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          order.status == LabOrderStatus.verified
+                              ? Icons.check_circle_rounded
+                              : order.hasAbnormal
+                                  ? Icons.warning_amber_rounded
+                                  : Icons.hourglass_top_rounded,
+                          size: 13,
                           color: order.status == LabOrderStatus.verified
                               ? AppTheme.success
-                              : AppTheme.textSecondary,
+                              : order.hasAbnormal
+                                  ? AppTheme.danger
+                                  : AppTheme.textSecondary,
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: Text(
+                            _statusLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: order.status == LabOrderStatus.verified
+                                  ? AppTheme.success
+                                  : order.hasAbnormal
+                                      ? AppTheme.danger
+                                      : AppTheme.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-                if (onAction != null)
+                if (onAction != null) ...[
+                  const SizedBox(width: 8),
                   ElevatedButton(
                     onPressed: onAction,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.primary,
+                      backgroundColor: order.status == LabOrderStatus.verified
+                          ? const Color(0xFF0F172A)
+                          : AppTheme.primary,
                       foregroundColor: Colors.white,
                       elevation: 0,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                       minimumSize: const Size(0, 32),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(8),
                       ),
                     ),
                     child: Text(
-                      order.status == LabOrderStatus.pending
-                          ? 'Collect Sample'
-                          : order.status == LabOrderStatus.collected
-                              ? 'Run Analyzer'
-                              : 'View Details',
-                      style: const TextStyle(
-                          fontSize: 11, fontWeight: FontWeight.w700),
+                      _actionLabel,
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
                     ),
                   ),
+                ],
               ],
             ),
           ],
@@ -262,4 +300,3 @@ class LabOrderCard extends StatelessWidget {
     );
   }
 }
-

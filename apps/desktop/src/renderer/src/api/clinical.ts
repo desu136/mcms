@@ -19,6 +19,8 @@ import type {
   AdmissionDTO,
   CreateAdmissionRequest,
   UpdateAdmissionRequest,
+  ReceiveSampleRequest,
+  UpdateLabResultRequest,
 } from '@mcms/contracts';
 
 // ─── Vitals ────────────────────────────────────────────────────────────────
@@ -221,6 +223,18 @@ export async function collectSample(
   );
 }
 
+export async function receiveLabSample(
+  orderId: string,
+  sampleId: string,
+  data: ReceiveSampleRequest = {},
+  token?: string | null,
+): Promise<LabOrderDTO> {
+  return apiRequest<LabOrderDTO>(
+    `lab-orders/${encodeURIComponent(orderId)}/samples/${encodeURIComponent(sampleId)}/receive`,
+    { token, method: 'POST', body: JSON.stringify(data) },
+  );
+}
+
 export async function recordLabResult(
   orderId: string,
   data: RecordLabResultRequest,
@@ -233,6 +247,18 @@ export async function recordLabResult(
   });
 }
 
+export async function updateLabResult(
+  orderId: string,
+  resultId: string,
+  data: UpdateLabResultRequest,
+  token?: string | null,
+): Promise<LabOrderDTO> {
+  return apiRequest<LabOrderDTO>(
+    `lab-orders/${encodeURIComponent(orderId)}/results/${encodeURIComponent(resultId)}`,
+    { token, method: 'PATCH', body: JSON.stringify(data) },
+  );
+}
+
 export async function verifyLabResult(
   orderId: string,
   resultId: string,
@@ -241,6 +267,16 @@ export async function verifyLabResult(
   return apiRequest<LabOrderDTO>(
     `lab-orders/${encodeURIComponent(orderId)}/results/${encodeURIComponent(resultId)}/verify`,
     { token, method: 'PATCH', body: JSON.stringify({}) },
+  );
+}
+
+export async function verifyAllLabResults(
+  orderId: string,
+  token?: string | null,
+): Promise<LabOrderDTO> {
+  return apiRequest<LabOrderDTO>(
+    `lab-orders/${encodeURIComponent(orderId)}/verify`,
+    { token, method: 'POST', body: JSON.stringify({}) },
   );
 }
 
