@@ -1,37 +1,27 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import {
   BarChart2,
   Calendar,
-  Plus,
   Clock,
   CheckCircle2,
-  Filter,
   Eye,
-  ChevronLeft,
-  ChevronRight,
   Printer,
-  ShieldCheck,
   AlertTriangle,
   FileText,
-  X,
-  Check,
-  Zap,
-  Tag,
   Download,
-  CalendarDays,
   TestTube2,
   Users,
   LineChart,
-  FileDown,
   Sparkles,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
   ComposedChart,
-  BarChart,
   Bar,
   Line,
   XAxis,
@@ -42,224 +32,413 @@ import {
   Cell,
 } from 'recharts';
 import LabStatCard from '../../../components/lab/LabStatCard';
+import LabReportModal from '../../../components/doctor/LabReportModal';
+import { useAuth } from '../../../lib/auth/auth-context';
+import { fetchLabOrders } from '@/lib/api/clinical';
 import {
-  REPORTS_KPI_STATS,
-  TEST_VOLUME_TREND_DATA,
-  TEST_TYPE_DISTRIBUTION_DATA,
-  TURNAROUND_TIME_DATA,
-  RECENT_TEST_REPORTS,
-  STAFF_PERFORMANCE_DATA,
-  ABNORMAL_RESULTS_SUMMARY,
-  REPORT_ANALYTICS_DATA,
-  RECENT_EXPORTS_DATA,
-} from '../../../components/lab/reportsMockData';
+  formatLabDateTime,
+  getOrderPrimaryTest,
+  getOrderDepartment,
+  getErrorMessage,
+} from '../../../components/lab/labHelpers';
+import type { LabOrderDTO } from '@mcms/contracts';
 
 export default function LabReportsPage() {
-  const [calendarDate, setCalendarDate] = useState('Oct 19, 2026');
-  const [dateRange, setDateRange] = useState('Oct 19, 2026 - Oct 19, 2026');
-  const [department, setDepartment] = useState('All Departments');
-  const [testType, setTestType] = useState('All Test Types');
-  const [reportType, setReportType] = useState('All Reports');
-  const [isGenerateModalOpen, setIsGenerateModalOpen] = useState(false);
-  const [viewingReport, setViewingReport] = useState<(typeof RECENT_TEST_REPORTS)[0] | null>(null);
+  const { accessToken } = useAuth();
+  const [orders, setOrders] = useState<LabOrderDTO[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [departmentFilter, setDepartmentFilter] = useState('All');
+  const [viewingOrder, setViewingOrder] = useState<LabOrderDTO | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+    setTimeout(() => setToastMessage(null), 3500);
+  };
+
+  const todayDisplay = new Date().toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  const dayName = new Date().toLocaleDateString('en-US', { weekday: 'long' });
+
+  const loadOrders = useCallback(async () => {
+    if (!accessToken) return;
+    setIsLoading(true);
+    setLoadError(null);
+    try {
+      const data = await fetchLabOrders(accessToken);
+      setOrders(data);
+    } catch (err) {
+      setLoadError(getErrorMessage(err, 'Failed to load laboratory analytics.'));
+    } finally {
+      setIsLoading(false);
+    }
+  }, [accessToken]);
+
+  useEffect(() => {
+    void loadOrders();
+  }, [loadOrders]);
+
+  const filteredOrders = useMemo(() => {
+    if (departmentFilter === 'All') return orders;
+    return orders.filter((o) => getOrderDepartment(o) === departmentFilter);
+  }, [orders, departmentFilter]);
+
+  // Live KPI metrics
+  const kpiMetrics = useMemo(() => {
+    const totalTests = filteredOrders.reduce(
+      (sum, o) => sum + Math.max(o.results?.length || 0, o.requestedTests?.length || 0, 1),
+      0,
+    );
+    const totalSamples = filteredOrders.reduce((sum, o) => sum + (o.samples?.length || 0), 0);
+    const abnormalCount = filteredOrders.reduce(
+      (sum, o) => sum + (o.results?.filter((r) => r.isAbnormal).length || 0),
+      0,
+    );
+    const verifiedOrders = filteredOrders.filter((o) => o.status === 'VERIFIED').length;
+    const releaseRate =
+      filteredOrders.length > 0
+        ? Math.round((verifiedOrders / filteredOrders.length) * 100)
+        : 0;
+
+    // Average turnaround time (orderedAt -> verifiedAt or performedAt)
+    const durationsMin: number[] = [];
+    filteredOrders.forEach((o) => {
+      const start = new Date(o.orderedAt).getTime();
+      const endIso = o.results?.[0]?.verifiedAt || o.results?.[0]?.performedAt;
+      if (endIso && !Number.isNaN(start)) {
+        const end = new Date(endIso).getTime();
+        if (!Number.isNaN(end) && end >= start) {
+          durationsMin.push((end - start) / 60000);
+        }
+      }
+    });
+    const avgMin =
+      durationsMin.length > 0
+        ? Math.round(durationsMin.reduce((a, b) => a + b, 0) / durationsMin.length)
+        : 0;
+    const avgTatLabel =
+      durationsMin.length === 0
+        ? '—'
+        : avgMin >= 60
+        ? `${(avgMin / 60).toFixed(1)}h`
+        : `${avgMin}m`;
+
+    return { totalTests, totalSamples, abnormalCount, releaseRate, avgTatLabel, verifiedOrders };
+  }, [filteredOrders]);
+
+  // 7-day volume trend
+  const volumeTrendData = useMemo(() => {
+    const buckets: {
+      key: string;
+      day: string;
+      pending: number;
+      inLab: number;
+      completed: number;
+      total: number;
+    }[] = [];
+
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      buckets.push({
+        key: d.toISOString().split('T')[0]!,
+        day: i === 0 ? 'Today' : d.toLocaleDateString('en-US', { weekday: 'short' }),
+        pending: 0,
+        inLab: 0,
+        completed: 0,
+        total: 0,
+      });
+    }
+
+    filteredOrders.forEach((o) => {
+      const key = o.orderedAt.split('T')[0];
+      const b = buckets.find((x) => x.key === key);
+      if (!b) return;
+      b.total += 1;
+      if (o.status === 'VERIFIED' || o.status === 'RESULTED') b.completed += 1;
+      else if (o.status === 'IN_LAB' || o.status === 'SAMPLE_COLLECTED') b.inLab += 1;
+      else if (o.status === 'ORDERED') b.pending += 1;
+    });
+
+    return buckets;
+  }, [filteredOrders]);
+
+  // Category distribution
+  const categoryDist = useMemo(() => {
+    const map: Record<string, number> = {};
+    filteredOrders.forEach((o) => {
+      const dept = getOrderDepartment(o);
+      map[dept] = (map[dept] || 0) + 1;
+    });
+    const palette = ['#2563EB', '#06B6D4', '#8B5CF6', '#F59E0B', '#10B981'];
+    const total = filteredOrders.length || 1;
+    return Object.entries(map).map(([name, value], i) => ({
+      name,
+      value,
+      percentage: `${Math.round((value / total) * 100)}%`,
+      color: palette[i % palette.length] || '#64748B',
+    }));
+  }, [filteredOrders]);
+
+  // Technologist throughput computed from real performedBy / verifiedBy
+  const staffThroughput = useMemo(() => {
+    const counts: Record<string, { name: string; entered: number; verified: number; abnormal: number }> = {};
+    filteredOrders.forEach((o) => {
+      (o.results ?? []).forEach((r) => {
+        const perfName = r.performedByName || 'Laboratory Staff';
+        if (!counts[perfName]) {
+          counts[perfName] = { name: perfName, entered: 0, verified: 0, abnormal: 0 };
+        }
+        counts[perfName]!.entered += 1;
+        if (r.isAbnormal) counts[perfName]!.abnormal += 1;
+        if (r.verifiedAt) {
+          const verName = r.verifiedByName || perfName;
+          if (!counts[verName]) {
+            counts[verName] = { name: verName, entered: 0, verified: 0, abnormal: 0 };
+          }
+          counts[verName]!.verified += 1;
+        }
+      });
+    });
+    return Object.values(counts);
+  }, [filteredOrders]);
+
+  const resultedOrders = useMemo(
+    () => filteredOrders.filter((o) => o.results && o.results.length > 0),
+    [filteredOrders],
+  );
+
+  const handleExportCsv = () => {
+    const header = [
+      'Order Number',
+      'Patient Name',
+      'PID',
+      'Category',
+      'Status',
+      'Priority',
+      'Ordering Doctor',
+      'Ordered At',
+      'Findings',
+    ];
+    const rows = filteredOrders.map((o) => [
+      o.orderNumber,
+      o.patientName,
+      o.patientPid,
+      getOrderDepartment(o),
+      o.status,
+      o.priority,
+      o.orderingDoctorName || '',
+      o.orderedAt,
+      (o.results ?? [])
+        .map((r) => `${r.testName}: ${r.value} ${r.unit || ''}`.trim())
+        .join(' | '),
+    ]);
+
+    const csv = [header, ...rows]
+      .map((row) => row.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `mcms-lab-report-${new Date().toISOString().split('T')[0]}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Exported laboratory report CSV.');
   };
 
   return (
     <div className="min-h-screen w-full max-w-[1920px] mx-auto p-3 sm:p-5 lg:p-6 flex flex-col gap-4 bg-[#F4F7FB]">
-      {/* 1. Page Header matching screenshot */}
+      {toastMessage && (
+        <div className="fixed top-5 right-5 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
+      {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        {/* Title & Subtitle with Analytics/BarChart Icon */}
         <div className="flex items-center gap-3.5">
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-blue-500/25">
             <BarChart2 className="w-6 h-6 stroke-[2]" />
           </div>
           <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-800 tracking-tight">
-              Laboratory Reports
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-800 tracking-tight">
+                Laboratory Analytics &amp; Reports
+              </h1>
+              <button
+                onClick={() => void loadOrders()}
+                disabled={isLoading}
+                className="p-1.5 rounded-lg hover:bg-slate-200/60 text-slate-400 hover:text-blue-600 transition cursor-pointer"
+                title="Refresh metrics"
+              >
+                <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-blue-600' : ''}`} />
+              </button>
+            </div>
             <p className="text-xs sm:text-sm text-slate-500 font-medium">
-              View analytics, performance metrics, and generate detailed laboratory reports.
+              Live laboratory turnaround metrics, specimen volume, and printable diagnostic reports.
             </p>
           </div>
         </div>
 
-        {/* Date Selector & + Generate Report Button */}
         <div className="flex items-center gap-3 self-start md:self-auto flex-wrap">
+          <select
+            value={departmentFilter}
+            onChange={(e) => setDepartmentFilter(e.target.value)}
+            className="px-3 py-2 rounded-xl bg-white border border-slate-200/90 text-xs font-semibold text-slate-700"
+          >
+            <option value="All">All Categories</option>
+            {Array.from(new Set(orders.map(getOrderDepartment))).map((dept) => (
+              <option key={dept} value={dept}>
+                {dept}
+              </option>
+            ))}
+          </select>
+
           <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200/90 shadow-2xs">
             <Calendar className="w-4 h-4 text-blue-600 shrink-0" />
             <div className="text-left">
-              <div className="text-xs font-bold text-slate-800 leading-none">{calendarDate}</div>
-              <div className="text-[10px] text-slate-400 font-medium mt-0.5 leading-none">Tuesday</div>
-            </div>
-            <div className="flex items-center gap-0.5 ml-2 pl-2 border-l border-slate-200">
-              <button
-                onClick={() => setCalendarDate('Oct 18, 2026')}
-                className="p-1 rounded-md hover:bg-slate-100 text-slate-400 hover:text-slate-700 transition"
-                title="Previous Day"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => setCalendarDate('Oct 20, 2026')}
-                className="p-1 rounded-md hover:bg-slate-100 text-slate-400 hover:text-slate-700 transition"
-                title="Next Day"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
+              <div className="text-xs font-bold text-slate-800 leading-none">{todayDisplay}</div>
+              <div className="text-[10px] text-slate-400 font-medium mt-0.5 leading-none">{dayName}</div>
             </div>
           </div>
 
           <button
-            onClick={() => setIsGenerateModalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs sm:text-sm shadow-md shadow-blue-500/25 transition active:scale-[0.98]"
+            onClick={handleExportCsv}
+            disabled={filteredOrders.length === 0}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs sm:text-sm shadow-md shadow-blue-500/25 transition cursor-pointer disabled:opacity-50"
           >
-            <Plus className="w-4 h-4 stroke-[2.5]" />
-            <span>Generate Report</span>
+            <Download className="w-4 h-4" />
+            <span>Export CSV</span>
           </button>
         </div>
       </div>
 
-      {/* 2. Top 5 KPI Stat Cards - Compact & displayed at one row without icons */}
-      <div className="grid grid-cols-5 gap-2 sm:gap-2.5 xl:gap-3">
+      {loadError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between gap-3">
+          <span>{loadError}</span>
+          <button
+            onClick={() => void loadOrders()}
+            className="px-3 py-1 rounded-lg bg-rose-600 text-white font-bold"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {/* 5 KPI Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 sm:gap-2.5 xl:gap-3">
         <LabStatCard
-          title="Total Tests Performed"
-          value={REPORTS_KPI_STATS.totalTestsPerformed.value}
+          title="Total Test Requests"
+          value={isLoading ? '—' : kpiMetrics.totalTests}
           color="cyan"
-          change={REPORTS_KPI_STATS.totalTestsPerformed}
+          change={{ value: kpiMetrics.totalTests, change: 'Live', trend: 'up', label: 'requested/resulted' }}
         />
         <LabStatCard
-          title="Average Turnaround Time"
-          value={REPORTS_KPI_STATS.avgTurnaroundTime.value}
+          title="Avg Turnaround"
+          value={isLoading ? '—' : kpiMetrics.avgTatLabel}
           color="amber"
-          change={REPORTS_KPI_STATS.avgTurnaroundTime}
+          change={{ value: 0, change: 'TAT', trend: 'up', label: 'order to result' }}
         />
         <LabStatCard
-          title="Abnormal Results"
-          value={REPORTS_KPI_STATS.abnormalResults.value}
+          title="Abnormal Findings"
+          value={isLoading ? '—' : kpiMetrics.abnormalCount}
           color="rose"
-          change={REPORTS_KPI_STATS.abnormalResults}
+          change={{ value: kpiMetrics.abnormalCount, change: kpiMetrics.abnormalCount > 0 ? 'Flagged' : '0', trend: kpiMetrics.abnormalCount > 0 ? 'down' : 'up', label: 'critical results' }}
         />
         <LabStatCard
-          title="Samples Processed"
-          value={REPORTS_KPI_STATS.samplesProcessed.value}
+          title="Specimens Tracked"
+          value={isLoading ? '—' : kpiMetrics.totalSamples}
           color="blue"
-          change={REPORTS_KPI_STATS.samplesProcessed}
+          change={{ value: kpiMetrics.totalSamples, change: 'Samples', trend: 'up', label: 'accessioned' }}
         />
         <LabStatCard
-          title="Result Release Rate"
-          value={REPORTS_KPI_STATS.resultReleaseRate.value}
+          title="Verification Rate"
+          value={isLoading ? '—' : `${kpiMetrics.releaseRate}%`}
           color="emerald"
-          change={REPORTS_KPI_STATS.resultReleaseRate}
+          change={{ value: kpiMetrics.verifiedOrders, change: `${kpiMetrics.verifiedOrders} orders`, trend: 'up', label: 'verified & released' }}
         />
       </div>
 
-      {/* 3. Main Dashboard Layout: Left/Center Main Area (9 cols) + Right Column (3 cols) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* ================= LEFT / CENTER MAIN COLUMN (9 cols) ================= */}
-        <div className="lg:col-span-9 space-y-4">
-          {/* Section A: Charts & Turnaround Row (3 cards) */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-            {/* Card 1: Test Volume Trend (5.5 cols) */}
-            <div className="md:col-span-5 xl:col-span-6 bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                  <div className="flex items-center gap-2 text-slate-800 font-bold text-xs sm:text-sm">
-                    <LineChart className="w-4 h-4 text-blue-600" />
-                    <span>Test Volume Trend</span>
-                  </div>
-                  <select className="px-2 py-1 text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg focus:outline-none cursor-pointer">
-                    <option>Last 7 Days</option>
-                    <option>Last 14 Days</option>
-                    <option>Last 30 Days</option>
-                  </select>
-                </div>
-
-                {/* Composed Bar + Line Chart */}
-                <div className="h-48 w-full mt-3">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <ComposedChart data={TEST_VOLUME_TREND_DATA} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                      <XAxis dataKey="day" tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                      <Tooltip />
-                      <Bar dataKey="Hematology" fill="#2563EB" radius={[3, 3, 0, 0]} barSize={8} />
-                      <Bar dataKey="Biochemistry" fill="#06B6D4" radius={[3, 3, 0, 0]} barSize={8} />
-                      <Bar dataKey="Microbiology" fill="#8B5CF6" radius={[3, 3, 0, 0]} barSize={8} />
-                      <Line type="monotone" dataKey="total" stroke="#10B981" strokeWidth={2.5} dot={{ r: 3, fill: '#10B981' }} />
-                    </ComposedChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-
-              {/* Legend matching screenshot */}
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-center gap-3 text-[10px] font-semibold text-slate-600 flex-wrap">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-[#2563EB]" />
-                  <span>Hematology</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-[#06B6D4]" />
-                  <span>Biochemistry</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-[#8B5CF6]" />
-                  <span>Microbiology</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-1 rounded-full bg-[#10B981]" />
-                  <span>Total Tests</span>
-                </div>
-              </div>
+      {/* Charts Row */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <div className="flex items-center gap-2 text-slate-800 font-bold text-xs sm:text-sm">
+              <LineChart className="w-4 h-4 text-blue-600" />
+              <span>7-Day Order &amp; Processing Volume</span>
             </div>
+          </div>
 
-            {/* Card 2: Test Type Distribution (3.5 cols) */}
-            <div className="md:col-span-4 xl:col-span-3 bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                  <div className="flex items-center gap-1.5 text-slate-800 font-bold text-xs sm:text-sm">
-                    <Sparkles className="w-4 h-4 text-blue-600" />
-                    <span>Test Type Distribution</span>
-                  </div>
-                  <select className="px-2 py-1 text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg focus:outline-none cursor-pointer">
-                    <option>This Month</option>
-                    <option>Last Month</option>
-                  </select>
-                </div>
+          <div className="h-56 w-full mt-3">
+            {isLoading ? (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                <Loader2 className="w-5 h-5 animate-spin mr-2 text-blue-600" />
+                Calculating telemetry...
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={volumeTrendData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <XAxis dataKey="day" tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                  <Tooltip />
+                  <Bar dataKey="completed" name="Resulted / Verified" fill="#10B981" radius={[3, 3, 0, 0]} barSize={12} />
+                  <Bar dataKey="inLab" name="In Lab / Collected" fill="#2563EB" radius={[3, 3, 0, 0]} barSize={12} />
+                  <Bar dataKey="pending" name="Ordered" fill="#F59E0B" radius={[3, 3, 0, 0]} barSize={12} />
+                  <Line type="monotone" dataKey="total" name="Total Orders" stroke="#06B6D4" strokeWidth={2} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
 
-                {/* Donut Chart with center label */}
-                <div className="relative h-40 w-full mt-2 flex items-center justify-center">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={TEST_TYPE_DISTRIBUTION_DATA}
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={45}
-                        outerRadius={65}
-                        paddingAngle={3}
-                        dataKey="value"
-                      >
-                        {TEST_TYPE_DISTRIBUTION_DATA.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={entry.color} />
-                        ))}
-                      </Pie>
-                      <Tooltip />
-                    </PieChart>
-                  </ResponsiveContainer>
-                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                    <span className="text-base font-extrabold text-slate-800 leading-tight">1,248</span>
-                    <span className="text-[9px] font-bold text-slate-400">Total Tests</span>
-                  </div>
+        <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 flex flex-col justify-between">
+          <div className="flex items-center gap-2 pb-3 border-b border-slate-100 text-slate-800 font-bold text-xs sm:text-sm">
+            <Sparkles className="w-4 h-4 text-blue-600" />
+            <span>Category Distribution</span>
+          </div>
+
+          {categoryDist.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-400">
+              No category metrics recorded yet.
+            </div>
+          ) : (
+            <>
+              <div className="relative h-40 w-full mt-2 flex items-center justify-center">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={categoryDist}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={45}
+                      outerRadius={65}
+                      paddingAngle={3}
+                      dataKey="value"
+                    >
+                      {categoryDist.map((entry, index) => (
+                        <Cell key={`cell-${index}`} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip />
+                  </PieChart>
+                </ResponsiveContainer>
+                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                  <span className="text-base font-extrabold text-slate-800 leading-tight">
+                    {filteredOrders.length}
+                  </span>
+                  <span className="text-[9px] font-bold text-slate-400">Orders</span>
                 </div>
               </div>
 
-              {/* Legend on right/bottom */}
               <div className="pt-2 border-t border-slate-100 space-y-1 text-[11px]">
-                {TEST_TYPE_DISTRIBUTION_DATA.map((item) => (
+                {categoryDist.map((item) => (
                   <div key={item.name} className="flex items-center justify-between">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
@@ -271,601 +450,136 @@ export default function LabReportsPage() {
                   </div>
                 ))}
               </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Reports & Staff Performance Row */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <div className="flex items-center gap-2 text-slate-800 font-bold text-xs sm:text-sm">
+              <FileText className="w-4 h-4 text-blue-600" />
+              <span>Diagnostic Test Reports ({resultedOrders.length})</span>
             </div>
-
-            {/* Card 3: Turnaround Time (TAT) (3 cols) */}
-            <div className="md:col-span-3 xl:col-span-3 bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                  <div className="flex items-center gap-1.5 text-slate-800 font-bold text-xs sm:text-sm">
-                    <Clock className="w-4 h-4 text-blue-600" />
-                    <span>Turnaround Time (TAT)</span>
-                  </div>
-                  <select className="px-1.5 py-1 text-[11px] font-semibold text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg focus:outline-none cursor-pointer">
-                    <option>This Month</option>
-                  </select>
-                </div>
-
-                <div className="pt-3 space-y-2.5 text-xs">
-                  {TURNAROUND_TIME_DATA.map((tat) => (
-                    <div key={tat.department} className="flex items-center justify-between py-1">
-                      <span className="font-semibold text-slate-700 text-[11px]">{tat.department}</span>
-                      <span className="font-bold text-slate-800 text-[11px]">{tat.tat}</span>
-                      <span
-                        className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          tat.status === 'On Target'
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
-                            : 'bg-amber-50 text-amber-700 border border-amber-200/80'
-                        }`}
-                      >
-                        {tat.status}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 text-[10px] text-slate-400 font-medium text-center">
-                Target TAT benchmark: ≤ 3.0 hrs
-              </div>
-            </div>
+            <Link href="/lab/results" className="text-[11px] font-semibold text-blue-600 hover:underline">
+              Open Results Workbench
+            </Link>
           </div>
 
-          {/* Section B: Recent Test Reports & Staff Performance (2 cards) */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-            {/* Card 1: Recent Test Reports (6 cols) */}
-            <div className="md:col-span-6 bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div className="flex items-center gap-2 text-slate-800 font-bold text-xs sm:text-sm">
-                  <FileText className="w-4 h-4 text-blue-600" />
-                  <span>Recent Test Reports</span>
-                </div>
-                <button
-                  onClick={() => showToast('Opening all recent reports...')}
-                  className="text-[11px] font-semibold text-blue-600 hover:underline"
-                >
-                  View All
-                </button>
+          <div className="pt-2 overflow-x-auto">
+            {resultedOrders.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-400">
+                No completed or resulted laboratory reports yet.
               </div>
-
-              <div className="pt-2 overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-100 text-[10px] uppercase font-bold text-slate-400">
-                      <th className="py-2.5">Report ID</th>
-                      <th className="py-2.5">Patient Name</th>
-                      <th className="py-2.5">Test Name</th>
-                      <th className="py-2.5">Result Status</th>
-                      <th className="py-2.5">Date</th>
-                      <th className="py-2.5 text-center">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 font-medium">
-                    {RECENT_TEST_REPORTS.map((rep) => (
-                      <tr key={rep.reportId} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="py-2 font-semibold text-slate-700 whitespace-nowrap text-[11px]">
-                          {rep.reportId}
+            ) : (
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 text-[10px] uppercase font-bold text-slate-400">
+                    <th className="py-2.5">Order #</th>
+                    <th className="py-2.5">Patient</th>
+                    <th className="py-2.5">Tests</th>
+                    <th className="py-2.5">Status</th>
+                    <th className="py-2.5">Ordered</th>
+                    <th className="py-2.5 text-center">Report</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-medium">
+                  {resultedOrders.slice(0, 10).map((ord) => {
+                    const hasAbnormal = ord.results?.some((r) => r.isAbnormal);
+                    return (
+                      <tr key={ord.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-2.5 font-mono font-bold text-blue-600 whitespace-nowrap text-[11px]">
+                          {ord.orderNumber}
                         </td>
-                        <td className="py-2 font-bold text-slate-800 whitespace-nowrap text-[11px]">
-                          {rep.patientName}
+                        <td className="py-2.5 font-bold text-slate-800 whitespace-nowrap text-[11px]">
+                          {ord.patientName}
                         </td>
-                        <td className="py-2 text-slate-600 whitespace-nowrap text-[11px]">
-                          {rep.testName}
+                        <td className="py-2.5 text-slate-600 max-w-[160px] truncate text-[11px]">
+                          {getOrderPrimaryTest(ord)}
                         </td>
-                        <td className="py-2 whitespace-nowrap">
-                          {rep.resultStatus === 'Normal' ? (
-                            <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/80">
-                              Normal
-                            </span>
-                          ) : (
+                        <td className="py-2.5 whitespace-nowrap">
+                          {hasAbnormal ? (
                             <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200/80">
                               Abnormal
                             </span>
+                          ) : ord.status === 'VERIFIED' ? (
+                            <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/80">
+                              Verified
+                            </span>
+                          ) : (
+                            <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200/80">
+                              Resulted
+                            </span>
                           )}
                         </td>
-                        <td className="py-2 whitespace-nowrap text-[10px] text-slate-400">
-                          <div>{rep.date.split(' ').slice(0, 3).join(' ')}</div>
-                          <div>{rep.date.split(' ').slice(3).join(' ')}</div>
+                        <td className="py-2.5 whitespace-nowrap text-[10px] text-slate-500">
+                          {formatLabDateTime(ord.orderedAt)}
                         </td>
-                        <td className="py-2 text-center whitespace-nowrap">
+                        <td className="py-2.5 text-center whitespace-nowrap">
                           <button
-                            onClick={() => setViewingReport(rep)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold text-blue-600 bg-blue-50/80 hover:bg-blue-100 border border-blue-200/60 transition"
+                            onClick={() => setViewingOrder(ord)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-blue-600 bg-blue-50/80 hover:bg-blue-100 border border-blue-200/60 transition cursor-pointer"
                           >
                             <Eye className="w-3 h-3" />
-                            <span>View</span>
+                            <span>View / Print</span>
                           </button>
                         </td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Card 2: Staff Performance (6 cols) */}
-            <div className="md:col-span-6 bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div className="flex items-center gap-2 text-slate-800 font-bold text-xs sm:text-sm">
-                  <Users className="w-4 h-4 text-blue-600" />
-                  <span>Staff Performance</span>
-                </div>
-                <select className="px-2 py-1 text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg focus:outline-none cursor-pointer">
-                  <option>This Week</option>
-                  <option>This Month</option>
-                </select>
-              </div>
-
-              <div className="pt-2 overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-100 text-[10px] uppercase font-bold text-slate-400">
-                      <th className="py-2.5">Staff Name</th>
-                      <th className="py-2.5">Tests Processed</th>
-                      <th className="py-2.5">Accuracy</th>
-                      <th className="py-2.5 text-right">Avg. TAT</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 font-medium">
-                    {STAFF_PERFORMANCE_DATA.map((staff) => (
-                      <tr key={staff.name} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="py-2 whitespace-nowrap">
-                          <div className="flex items-center gap-2">
-                            <img
-                              src={staff.avatar}
-                              alt={staff.name}
-                              className="w-7 h-7 rounded-full object-cover shrink-0"
-                            />
-                            <div>
-                              <div className="font-bold text-slate-800 text-[11px]">{staff.name}</div>
-                              <div className="text-[9px] text-slate-400">{staff.role}</div>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="py-2 font-bold text-slate-800 whitespace-nowrap text-[11px]">
-                          {staff.testsProcessed}
-                        </td>
-                        <td className="py-2 font-bold text-emerald-600 whitespace-nowrap text-[11px]">
-                          {staff.accuracy}
-                        </td>
-                        <td className="py-2 text-right font-semibold text-slate-700 whitespace-nowrap text-[11px]">
-                          {staff.avgTat}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-
-          {/* Section C: Bottom Row (3 cards) */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-            {/* Card 1: Abnormal Results Summary (4 cols) */}
-            <div className="md:col-span-4 bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div className="flex items-center gap-2 text-slate-800 font-bold text-xs sm:text-sm">
-                  <AlertTriangle className="w-4 h-4 text-rose-500" />
-                  <span>Abnormal Results Summary</span>
-                </div>
-                <button
-                  onClick={() => showToast('Opening abnormal results log...')}
-                  className="text-[11px] font-semibold text-blue-600 hover:underline"
-                >
-                  View All
-                </button>
-              </div>
-
-              <div className="pt-2 overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-100 text-[10px] uppercase font-bold text-slate-400">
-                      <th className="py-2">Test Name</th>
-                      <th className="py-2">Count</th>
-                      <th className="py-2">Percentage</th>
-                      <th className="py-2 text-right">Trend</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 font-medium text-[11px]">
-                    {ABNORMAL_RESULTS_SUMMARY.map((abn) => (
-                      <tr key={abn.name} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="py-2 font-semibold text-slate-800 whitespace-nowrap">
-                          {abn.name}
-                        </td>
-                        <td className="py-2 font-bold text-slate-700 whitespace-nowrap">
-                          {abn.count}
-                        </td>
-                        <td className="py-2 text-slate-500 whitespace-nowrap">
-                          {abn.percentage}
-                        </td>
-                        <td className="py-2 text-right font-bold text-rose-500 whitespace-nowrap">
-                          {abn.trend}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Card 2: Report Analytics (4 cols) */}
-            <div className="md:col-span-4 bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                  <div className="flex items-center gap-2 text-slate-800 font-bold text-xs sm:text-sm">
-                    <BarChart2 className="w-4 h-4 text-blue-600" />
-                    <span>Report Analytics</span>
-                  </div>
-                  <select className="px-2 py-1 text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg focus:outline-none cursor-pointer">
-                    <option>Last 30 Days</option>
-                  </select>
-                </div>
-
-                <div className="h-44 w-full mt-2">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={REPORT_ANALYTICS_DATA} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                      <XAxis dataKey="department" tick={{ fontSize: 9, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                      <Tooltip />
-                      <Bar dataKey="total" fill="#2563EB" radius={[3, 3, 0, 0]} barSize={10} name="Total Tests" />
-                      <Bar dataKey="abnormal" fill="#F59E0B" radius={[3, 3, 0, 0]} barSize={10} name="Abnormal" />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-center gap-4 text-[10px] font-semibold text-slate-600">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#2563EB]" />
-                  <span>Total Tests</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#F59E0B]" />
-                  <span>Abnormal</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Card 3: Recent Exports (4 cols) */}
-            <div className="md:col-span-4 bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div className="flex items-center gap-2 text-slate-800 font-bold text-xs sm:text-sm">
-                  <Download className="w-4 h-4 text-blue-600" />
-                  <span>Recent Exports</span>
-                </div>
-                <button
-                  onClick={() => showToast('Viewing all export history...')}
-                  className="text-[11px] font-semibold text-blue-600 hover:underline"
-                >
-                  View All
-                </button>
-              </div>
-
-              <div className="pt-2.5 space-y-2.5">
-                {RECENT_EXPORTS_DATA.map((exp) => (
-                  <div key={exp.id} className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-                        <FileText className="w-3.5 h-3.5" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-800 text-[11px] truncate">{exp.title}</div>
-                        <div className="text-[10px] text-slate-400 font-medium">{exp.timestamp}</div>
-                      </div>
-                    </div>
-                    <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/80 shrink-0">
-                      {exp.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
 
-        {/* ================= RIGHT COLUMN (Filters & Quick Actions) (3 cols) ================= */}
-        <div className="lg:col-span-3 space-y-4">
-          {/* Card 1: Report Filters */}
-          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-5 space-y-4">
-            <div className="flex items-center gap-2 pb-3 border-b border-slate-100 text-slate-800 font-bold text-xs sm:text-sm">
-              <Filter className="w-4 h-4 text-blue-600" />
-              <span>Report Filters</span>
-            </div>
-
-            <div className="space-y-3.5 text-xs">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">Date Range</label>
-                <div className="flex items-center gap-2 px-3 py-2 bg-slate-50/70 border border-slate-200/80 rounded-xl text-slate-700 font-medium">
-                  <Calendar className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                  <span className="text-[11px] truncate">{dateRange}</span>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">Department</label>
-                <select
-                  value={department}
-                  onChange={(e) => setDepartment(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50/70 border border-slate-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
-                >
-                  <option value="All Departments">All Departments</option>
-                  <option value="Hematology">Hematology</option>
-                  <option value="Biochemistry">Biochemistry</option>
-                  <option value="Microbiology">Microbiology</option>
-                  <option value="Immunology">Immunology</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">Test Type</label>
-                <select
-                  value={testType}
-                  onChange={(e) => setTestType(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50/70 border border-slate-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
-                >
-                  <option value="All Test Types">All Test Types</option>
-                  <option value="CBC">CBC</option>
-                  <option value="RBS">RBS</option>
-                  <option value="Urine Analysis">Urine Analysis</option>
-                  <option value="LFT">LFT</option>
-                  <option value="KFT">KFT</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">Report Type</label>
-                <select
-                  value={reportType}
-                  onChange={(e) => setReportType(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50/70 border border-slate-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
-                >
-                  <option value="All Reports">All Reports</option>
-                  <option value="Summary Report">Summary Report</option>
-                  <option value="Turnaround Time (TAT)">Turnaround Time (TAT)</option>
-                  <option value="Staff Analytics">Staff Analytics</option>
-                  <option value="Abnormal Results Log">Abnormal Results Log</option>
-                </select>
-              </div>
-
-              <button
-                onClick={() => showToast('Filters applied successfully.')}
-                className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md shadow-blue-500/20 transition active:scale-[0.98]"
-              >
-                Apply Filters
-              </button>
+        {/* Technologist Activity Summary */}
+        <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <div className="flex items-center gap-2 text-slate-800 font-bold text-xs sm:text-sm">
+              <Users className="w-4 h-4 text-blue-600" />
+              <span>Technologist Throughput</span>
             </div>
           </div>
 
-          {/* Card 2: Quick Actions (2x3 Grid) */}
-          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-5">
-            <div className="flex items-center gap-2 pb-3.5 border-b border-slate-100 text-slate-800 font-bold text-xs sm:text-sm">
-              <Zap className="w-4 h-4 text-blue-600" />
-              <span>Quick Actions</span>
-            </div>
-
-            <div className="pt-3.5 grid grid-cols-2 gap-2.5">
-              {/* 1. Generate Test Report */}
-              <button
-                onClick={() => setIsGenerateModalOpen(true)}
-                className="flex flex-col items-center justify-center p-3 rounded-xl border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/50 transition group text-center"
-              >
-                <FileText className="w-5 h-5 text-blue-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                <span className="text-[10px] font-bold text-slate-700 leading-tight">
-                  Generate Test Report
-                </span>
-              </button>
-
-              {/* 2. Export Data */}
-              <button
-                onClick={() => showToast('Exporting analytics data to CSV / Excel...')}
-                className="flex flex-col items-center justify-center p-3 rounded-xl border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/50 transition group text-center"
-              >
-                <Download className="w-5 h-5 text-blue-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                <span className="text-[10px] font-bold text-slate-700 leading-tight">
-                  Export Data
-                </span>
-              </button>
-
-              {/* 3. Print Reports */}
-              <button
-                onClick={() => showToast('Printing summary reports...')}
-                className="flex flex-col items-center justify-center p-3 rounded-xl border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/50 transition group text-center"
-              >
-                <Printer className="w-5 h-5 text-blue-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                <span className="text-[10px] font-bold text-slate-700 leading-tight">
-                  Print Reports
-                </span>
-              </button>
-
-              {/* 4. Print Labels */}
-              <button
-                onClick={() => showToast('Generating specimen barcoded labels...')}
-                className="flex flex-col items-center justify-center p-3 rounded-xl border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/50 transition group text-center"
-              >
-                <Tag className="w-5 h-5 text-blue-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                <span className="text-[10px] font-bold text-slate-700 leading-tight">
-                  Print Labels
-                </span>
-              </button>
-
-              {/* 5. View Analytics */}
-              <button
-                onClick={() => showToast('Switching to detailed laboratory analytics view...')}
-                className="flex flex-col items-center justify-center p-3 rounded-xl border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/50 transition group text-center"
-              >
-                <BarChart2 className="w-5 h-5 text-blue-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                <span className="text-[10px] font-bold text-slate-700 leading-tight">
-                  View Analytics
-                </span>
-              </button>
-
-              {/* 6. Schedule Report */}
-              <button
-                onClick={() => showToast('Opening report scheduling dialog...')}
-                className="flex flex-col items-center justify-center p-3 rounded-xl border border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/50 transition group text-center"
-              >
-                <CalendarDays className="w-5 h-5 text-blue-600 mb-1.5 group-hover:scale-110 transition-transform" />
-                <span className="text-[10px] font-bold text-slate-700 leading-tight">
-                  Schedule Report
-                </span>
-              </button>
-            </div>
+          <div className="pt-2 overflow-x-auto">
+            {staffThroughput.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-400">
+                No technologist result activity recorded yet.
+              </div>
+            ) : (
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 text-[10px] uppercase font-bold text-slate-400">
+                    <th className="py-2.5">Technologist</th>
+                    <th className="py-2.5 text-center">Entered</th>
+                    <th className="py-2.5 text-center">Verified</th>
+                    <th className="py-2.5 text-center">Abnormal</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {staffThroughput.map((row) => (
+                    <tr key={row.name}>
+                      <td className="py-2.5 font-bold text-slate-800">{row.name}</td>
+                      <td className="py-2.5 text-center font-semibold text-blue-600">{row.entered}</td>
+                      <td className="py-2.5 text-center font-semibold text-emerald-600">{row.verified}</td>
+                      <td className="py-2.5 text-center font-semibold text-rose-600">{row.abnormal}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
       </div>
 
-      {/* 4. Footer Row matching screenshot */}
-      <div className="pt-2 border-t border-slate-200/60 flex flex-col sm:flex-row items-center justify-between text-[11px] text-slate-400 font-medium">
-        <div>MCMS | Laboratory Information System | Accurate Results. Better Care.</div>
-        <div>Version 1.0.0</div>
-      </div>
-
-      {/* Generate Report Modal */}
-      {isGenerateModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-          <div className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/60">
-              <div className="flex items-center gap-2">
-                <FileText className="w-5 h-5 text-blue-600" />
-                <h3 className="font-bold text-slate-800 text-sm">Generate Custom Report</h3>
-              </div>
-              <button
-                onClick={() => setIsGenerateModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setIsGenerateModalOpen(false);
-                showToast('Report generated successfully and added to Recent Exports.');
-              }}
-              className="p-5 space-y-3.5 text-xs"
-            >
-              <div>
-                <label className="block text-slate-600 font-semibold mb-1">Report Title</label>
-                <input
-                  type="text"
-                  required
-                  defaultValue="Laboratory Monthly Overview (Oct 2026)"
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/60 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-600 font-semibold mb-1">Department</label>
-                  <select className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/60 focus:outline-none focus:ring-2 focus:ring-blue-500/20">
-                    <option>All Departments</option>
-                    <option>Hematology</option>
-                    <option>Biochemistry</option>
-                    <option>Microbiology</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-600 font-semibold mb-1">Format</label>
-                  <select className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/60 focus:outline-none focus:ring-2 focus:ring-blue-500/20">
-                    <option>PDF Document (.pdf)</option>
-                    <option>Excel Spreadsheet (.xlsx)</option>
-                    <option>CSV Data (.csv)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setIsGenerateModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-200/60 transition"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 shadow-md shadow-blue-500/20 transition flex items-center gap-1.5"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Generate & Export</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* View Report Detail Modal */}
-      {viewingReport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/60">
-              <div className="flex items-center gap-2">
-                <FileText className="w-5 h-5 text-blue-600" />
-                <h3 className="font-bold text-slate-800 text-sm">Report Details</h3>
-              </div>
-              <button
-                onClick={() => setViewingReport(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-3 text-xs">
-              <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-400">Report ID:</span>
-                <span className="font-bold text-slate-800">{viewingReport.reportId}</span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-400">Patient:</span>
-                <span className="font-bold text-slate-800">{viewingReport.patientName}</span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-400">Test:</span>
-                <span className="font-semibold text-slate-700">{viewingReport.testName}</span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-400">Status:</span>
-                <span className="font-bold text-emerald-600">{viewingReport.resultStatus}</span>
-              </div>
-              <div className="flex justify-between py-1">
-                <span className="text-slate-400">Generated:</span>
-                <span className="text-slate-600">{viewingReport.date}</span>
-              </div>
-            </div>
-
-            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex justify-end gap-2.5">
-              <button
-                onClick={() => setViewingReport(null)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-200/60 transition"
-              >
-                Close
-              </button>
-              <button
-                onClick={() => {
-                  setViewingReport(null);
-                  showToast(`Printed ${viewingReport.reportId}`);
-                }}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 shadow-md shadow-blue-500/20 transition flex items-center gap-1.5"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Print Report</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xl flex items-center gap-2 animate-in slide-in-from-bottom-3 duration-200">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-          <span>{toastMessage}</span>
-        </div>
-      )}
+      <LabReportModal
+        isOpen={Boolean(viewingOrder)}
+        onClose={() => setViewingOrder(null)}
+        order={viewingOrder}
+      />
     </div>
   );
 }
-

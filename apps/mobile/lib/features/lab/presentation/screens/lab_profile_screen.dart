@@ -10,15 +10,22 @@ class LabProfileScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tech = ref.watch(labProfileProvider);
+    final authUser = ref.watch(authProvider).user;
+    final labState = ref.watch(labProvider);
+    final kpis = labState.kpis;
+
+    final recentActions = labState.results
+        .take(10)
+        .toList();
 
     return Scaffold(
       backgroundColor: AppTheme.background,
       appBar: AppBar(
         title: const Text(
-          'Technician Profile & License',
+          'Technician Profile & Access',
           style: TextStyle(
             fontSize: 18,
-            fontWeight: FontWeight.w700,
+            fontWeight: FontWeight.w800,
             color: Color(0xFF0F172A),
           ),
         ),
@@ -32,158 +39,76 @@ class LabProfileScreen extends ConsumerWidget {
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Technician Hero Header Card
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(20),
                 border: Border.all(color: AppTheme.border),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.02),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
               ),
               child: Column(
                 children: [
-                  Stack(
-                    children: [
-                      Container(
-                        width: 80,
-                        height: 80,
-                        decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            colors: [Color(0xFF06B6D4), Color(0xFF1E6BFF)],
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                          ),
-                          borderRadius: BorderRadius.circular(24),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFF06B6D4).withValues(alpha: 0.3),
-                              blurRadius: 12,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
-                        ),
-                        child: const Center(
-                          child: Icon(
-                            Icons.science_rounded,
-                            color: Colors.white,
-                            size: 40,
-                          ),
+                  Container(
+                    width: 72,
+                    height: 72,
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFF06B6D4), Color(0xFF1E6BFF)],
+                      ),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Center(
+                      child: Text(
+                        authUser?.initials ?? 'LT',
+                        style: const TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w900,
+                          color: Colors.white,
                         ),
                       ),
-                      Positioned(
-                        bottom: 0,
-                        right: 0,
-                        child: Container(
-                          width: 22,
-                          height: 22,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF10B981),
-                            shape: BoxShape.circle,
-                            border: Border.all(color: Colors.white, width: 3),
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
                   Text(
                     tech.name,
                     style: const TextStyle(
-                      fontSize: 19,
+                      fontSize: 18,
                       fontWeight: FontWeight.w800,
-                      color: Color(0xFF0F172A),
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    tech.role,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF06B6D4),
+                      color: AppTheme.textPrimary,
                     ),
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '${tech.hospital} • ${tech.department}',
-                    textAlign: TextAlign.center,
+                    '${tech.role} • ${tech.department}',
                     style: const TextStyle(
-                      fontSize: 12,
-                      color: Color(0xFF64748B),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    alignment: WrapAlignment.center,
-                    children: [
-                      _badge(Icons.badge_rounded, tech.employeeId, const Color(0xFF0284C7)),
-                      _badge(Icons.verified_rounded, 'ASCP Certified', const Color(0xFF10B981)),
-                      _badge(Icons.access_time_filled_rounded, tech.shift, const Color(0xFF8B5CF6)),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 16),
-
-            // Performance & Quality Stats
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: AppTheme.border),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Lab Workstation Performance',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF0F172A),
+                      fontSize: 12.5,
+                      color: AppTheme.textSecondary,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                   const SizedBox(height: 14),
                   Row(
                     children: [
                       Expanded(
-                        child: _statBox(
-                          title: 'Tests Verified',
-                          value: '118',
-                          sub: 'Today',
-                          color: const Color(0xFF06B6D4),
+                        child: _StatPill(
+                          label: 'Orders',
+                          value: '${kpis.totalOrders}',
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Expanded(
-                        child: _statBox(
-                          title: 'Avg Turnaround',
-                          value: '1.8 hrs',
-                          sub: 'Target < 2.0h',
-                          color: const Color(0xFF10B981),
+                        child: _StatPill(
+                          label: 'Verified',
+                          value: '${kpis.verifiedResults}',
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Expanded(
-                        child: _statBox(
-                          title: 'QC Accuracy',
-                          value: '99.8%',
-                          sub: '0 Rejections',
-                          color: const Color(0xFF8B5CF6),
+                        child: _StatPill(
+                          label: 'Abnormal',
+                          value: '${kpis.abnormalCount}',
                         ),
                       ),
                     ],
@@ -191,10 +116,7 @@ class LabProfileScreen extends ConsumerWidget {
                 ],
               ),
             ),
-
-            const SizedBox(height: 16),
-
-            // Accreditations & Licenses
+            const SizedBox(height: 14),
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -206,41 +128,65 @@ class LabProfileScreen extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'Medical Licenses & Accreditations',
+                    'Account & Credentials',
                     style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF0F172A),
-                    ),
+                        fontSize: 14, fontWeight: FontWeight.w800),
                   ),
-                  const SizedBox(height: 12),
-                  _infoTile(
-                    Icons.card_membership_rounded,
-                    'License Number',
-                    'ETH-MLS-2019-0412 (Valid thru Dec 2027)',
-                  ),
-                  _infoTile(
-                    Icons.school_rounded,
-                    'Education',
-                    'BSc Medical Laboratory Sciences (AAU)',
-                  ),
-                  _infoTile(
-                    Icons.precision_manufacturing_rounded,
-                    'Certified Analyzers',
-                    'Sysmex XN-550, Roche Cobas c311, GeneXpert IV',
-                  ),
-                  _infoTile(
-                    Icons.local_hospital_rounded,
-                    'Bench Assignment',
-                    'Hematology & Clinical Biochemistry Station 1',
-                  ),
+                  const SizedBox(height: 10),
+                  _DetailRow(label: 'Email', value: tech.email.isNotEmpty ? tech.email : '—'),
+                  _DetailRow(label: 'Facility', value: tech.hospital),
+                  _DetailRow(label: 'Phone', value: tech.phone),
+                  _DetailRow(label: 'Employee ID', value: tech.employeeId),
+                  _DetailRow(
+                      label: 'License #',
+                      value: authUser?.licenseNumber ?? '—'),
                 ],
               ),
             ),
-
-            const SizedBox(height: 16),
-
-            // Contact & Intercom Info
+            if ((authUser?.permissions ?? const []).isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: AppTheme.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Assigned RBAC Permissions',
+                      style: TextStyle(
+                          fontSize: 14, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: authUser!.permissions
+                          .map((p) => Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.surfaceMuted,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  p,
+                                  style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600),
+                                ),
+                              ))
+                          .toList(),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -252,161 +198,100 @@ class LabProfileScreen extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'Contact & Communication Channels',
+                    'Recent Recorded Results',
                     style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF0F172A),
-                    ),
+                        fontSize: 14, fontWeight: FontWeight.w800),
                   ),
-                  const SizedBox(height: 12),
-                  _infoTile(Icons.email_outlined, 'Hospital Email', tech.email),
-                  _infoTile(Icons.phone_outlined, 'Direct Mobile', tech.phone),
-                  _infoTile(Icons.phone_in_talk_rounded, 'Lab Intercom Extension', 'Ext 304 (LIS Specimen Desk)'),
-                  _infoTile(Icons.emergency_outlined, 'Emergency Escalation', 'Direct line to Dr. Tesfaye Alemu (Ext 102)'),
+                  const SizedBox(height: 8),
+                  if (recentActions.isEmpty)
+                    const Text(
+                      'No analytical results logged yet.',
+                      style:
+                          TextStyle(fontSize: 12, color: AppTheme.textMuted),
+                    )
+                  else
+                    ...recentActions.map((r) => Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${r.testName} (${r.orderNumber}) — ${r.patientName}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                '${r.value} ${r.unit}'.trim(),
+                                style: const TextStyle(
+                                    fontFamily: 'monospace',
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800),
+                              ),
+                            ],
+                          ),
+                        )),
                 ],
               ),
             ),
-
-            const SizedBox(height: 24),
-
-            // Sign Out / End Shift
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: OutlinedButton.icon(
-                onPressed: () {
-                  ref.read(authProvider.notifier).logout();
-                  Navigator.of(context).popUntil((route) => route.isFirst);
-                },
-                style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: Color(0xFFEF4444)),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                icon: const Icon(Icons.logout_rounded, color: Color(0xFFEF4444)),
-                label: const Text(
-                  'End Shift & Sign Out',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFFEF4444),
-                  ),
-                ),
+            const SizedBox(height: 16),
+            OutlinedButton.icon(
+              onPressed: () async {
+                await ref.read(authProvider.notifier).logout();
+                if (context.mounted) Navigator.pop(context);
+              },
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppTheme.danger,
+                side: const BorderSide(color: Color(0xFFFECDD3)),
+                padding: const EdgeInsets.symmetric(vertical: 13),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
               ),
+              icon: const Icon(Icons.logout_rounded, size: 18),
+              label: const Text('Sign Out',
+                  style: TextStyle(fontWeight: FontWeight.w700)),
             ),
-            const SizedBox(height: 20),
           ],
         ),
       ),
     );
   }
+}
 
-  Widget _badge(IconData icon, String label, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.25)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 13, color: color),
-          const SizedBox(width: 5),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: color,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+class _StatPill extends StatelessWidget {
+  final String label;
+  final String value;
 
-  Widget _statBox({
-    required String title,
-    required String value,
-    required String sub,
-    required Color color,
-  }) {
+  const _StatPill({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+      padding: const EdgeInsets.symmetric(vertical: 10),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.06),
+        color: AppTheme.surfaceMuted,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.18)),
       ),
       child: Column(
         children: [
           Text(
             value,
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w900,
-              color: color,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            title,
-            textAlign: TextAlign.center,
             style: const TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: Color(0xFF0F172A),
-            ),
+                fontSize: 16,
+                fontWeight: FontWeight.w900,
+                color: AppTheme.textPrimary),
           ),
-          const SizedBox(height: 1),
           Text(
-            sub,
-            textAlign: TextAlign.center,
+            label,
             style: const TextStyle(
-              fontSize: 9,
-              color: Color(0xFF64748B),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _infoTile(IconData icon, String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 18, color: const Color(0xFF64748B)),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFF64748B),
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  value,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFF0F172A),
-                  ),
-                ),
-              ],
-            ),
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.textSecondary),
           ),
         ],
       ),
@@ -414,3 +299,34 @@ class LabProfileScreen extends ConsumerWidget {
   }
 }
 
+class _DetailRow extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _DetailRow({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label,
+              style: const TextStyle(
+                  fontSize: 12, color: AppTheme.textSecondary)),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: AppTheme.textPrimary),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

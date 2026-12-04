@@ -36,6 +36,14 @@ export default function LabReportModal({
       });
 
   const hasAbnormal = order.results?.some((r) => r.isAbnormal);
+  const isFinalized =
+    order.status === 'VERIFIED' ||
+    order.status === 'RESULTED' ||
+    order.status === 'COMPLETED';
+  const verifiedTechName =
+    order.results?.find((r) => r.verifiedByName)?.verifiedByName ||
+    order.results?.find((r) => r.performedByName)?.performedByName ||
+    'Lab Technician Team';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
@@ -103,7 +111,7 @@ export default function LabReportModal({
                   className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${
                     hasAbnormal
                       ? 'bg-rose-100 text-rose-700 border border-rose-200'
-                      : order.status === 'COMPLETED'
+                      : isFinalized
                       ? 'bg-emerald-100 text-emerald-700 border border-emerald-200'
                       : 'bg-amber-100 text-amber-700 border border-amber-200'
                   }`}
@@ -113,10 +121,10 @@ export default function LabReportModal({
                       <AlertTriangle className="w-3 h-3 text-rose-600" />
                       Abnormal Flags Detected
                     </>
-                  ) : order.status === 'COMPLETED' ? (
+                  ) : isFinalized ? (
                     <>
                       <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                      Completed / Normal
+                      {order.status === 'VERIFIED' ? 'Verified / Normal' : 'Resulted / Normal'}
                     </>
                   ) : (
                     'Processing / Pending'
@@ -249,10 +257,12 @@ export default function LabReportModal({
             <div className="text-center sm:text-right shrink-0 w-48">
               <div className="h-10 border-b-2 border-slate-800 mb-1.5 flex items-end justify-center sm:justify-end">
                 <span className="font-serif italic font-bold text-purple-900 text-sm">
-                  Lab Technician Team
+                  {verifiedTechName}
                 </span>
               </div>
-              <p className="text-[11px] font-black text-slate-800">Verified Technologist</p>
+              <p className="text-[11px] font-black text-slate-800">
+                {order.status === 'VERIFIED' ? 'Verified Technologist' : 'Performing Technologist'}
+              </p>
               <p className="text-[9px] text-slate-400">Department of Pathology</p>
             </div>
           </div>

@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/auth/auth_provider.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../data/lab_models.dart';
 import '../../data/lab_repository.dart';
 import '../widgets/lab_order_card.dart';
+import '../widgets/lab_sheets.dart';
 
 class LabTestsScreen extends ConsumerStatefulWidget {
   final void Function(int)? onNavigateTab;
@@ -16,17 +18,18 @@ class LabTestsScreen extends ConsumerStatefulWidget {
 
 class _LabTestsScreenState extends ConsumerState<LabTestsScreen> {
   String _searchQuery = '';
-  String _selectedDepartment = 'All';
+  String _statusFilter = 'All';
   LabPriority? _selectedPriority;
   final TextEditingController _searchController = TextEditingController();
 
-  final List<String> _departments = [
+  static const _statusChips = [
     'All',
-    'Hematology',
-    'Biochemistry',
-    'Microbiology',
-    'Immunology',
-    'Parasitology'
+    'Pending',
+    'Collected',
+    'In Lab',
+    'Resulted',
+    'Verified',
+    'Abnormal',
   ];
 
   @override
@@ -37,23 +40,48 @@ class _LabTestsScreenState extends ConsumerState<LabTestsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final allOrders = ref.watch(labOrdersProvider);
+    final labState = ref.watch(labProvider);
+    final authUser = ref.watch(authProvider).user;
+    final canCreate = userCanCreateLabOrder(authUser);
 
-    // Apply filters
-    final filteredOrders = allOrders.where((order) {
-      if (_selectedDepartment != 'All' &&
-          order.department != _selectedDepartment) {
+    final filteredOrders = labState.orders.where((order) {
+      if (_statusFilter == 'Pending' &&
+          order.status != LabOrderStatus.pending) {
         return false;
       }
+      if (_statusFilter == 'Collected' &&
+          order.status != LabOrderStatus.collected) {
+        return false;
+      }
+      if (_statusFilter == 'In Lab' && order.status != LabOrderStatus.inLab) {
+        return false;
+      }
+      if (_statusFilter == 'Resulted' &&
+          order.status != LabOrderStatus.resulted) {
+        return false;
+      }
+      if (_statusFilter == 'Verified' &&
+          order.status != LabOrderStatus.verified) {
+        return false;
+      }
+      if (_statusFilter == 'Abnormal' && !order.hasAbnormal) {
+        return false;
+      }
+
       if (_selectedPriority != null && order.priority != _selectedPriority) {
         return false;
       }
       if (_searchQuery.trim().isNotEmpty) {
         final q = _searchQuery.toLowerCase();
+        final tests = order.requestedTests
+            .map((t) => t.testName.toLowerCase())
+            .join(' ');
         final match = order.patientName.toLowerCase().contains(q) ||
-            order.testName.toLowerCase().contains(q) ||
+            order.primaryTestName.toLowerCase().contains(q) ||
+            tests.contains(q) ||
             order.patientPid.toLowerCase().contains(q) ||
-            order.orderNumber.toLowerCase().contains(q);
+            order.orderNumber.toLowerCase().contains(q) ||
+            (order.sampleId ?? '').toLowerCase().contains(q);
         if (!match) return false;
       }
       return true;
@@ -63,7 +91,7 @@ class _LabTestsScreenState extends ConsumerState<LabTestsScreen> {
       backgroundColor: AppTheme.background,
       appBar: AppBar(
         title: const Text(
-          'Lab Test Orders',
+          'Lab Requisition Queue',
           style: TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w800,
@@ -72,34 +100,41 @@ class _LabTestsScreenState extends ConsumerState<LabTestsScreen> {
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.add_circle_outline_rounded,
-                color: AppTheme.primary),
-            onPressed: () => _showNewOrderDialog(context),
-            tooltip: 'New Test Order',
+            icon: const Icon(Icons.refresh_rounded, color: AppTheme.primary),
+            onPressed: labState.isLoading
+                ? null
+                : () => ref.read(labProvider.notifier).loadFromApi(),
+            tooltip: 'Refresh Orders',
           ),
+          if (canCreate)
+            IconButton(
+              icon: const Icon(Icons.add_circle_outline_rounded,
+                  color: AppTheme.primary),
+              onPressed: () =>
+                  _showCreateOrderDialog(context, labState.patients),
+              tooltip: 'New Test Order',
+            ),
         ],
       ),
       body: Column(
         children: [
-          // Search & Filter Box
           Container(
             color: Colors.white,
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
             child: Column(
               children: [
-                // Search Field
                 TextField(
                   controller: _searchController,
                   onChanged: (val) => setState(() => _searchQuery = val),
                   decoration: InputDecoration(
-                    hintText: 'Search by patient, PID, or test name...',
-                    hintStyle:
-                        const TextStyle(fontSize: 13, color: AppTheme.textMuted),
+                    hintText: 'Search patient, PID, order #, or test...',
+                    hintStyle: const TextStyle(
+                        fontSize: 13, color: AppTheme.textMuted),
                     prefixIcon: const Icon(Icons.search_rounded,
                         color: AppTheme.textMuted, size: 20),
                     suffixIcon: _searchQuery.isNotEmpty
                         ? IconButton(
-                            icon: const Icon(Icons.clear_rounded, size: 16),
+                            icon: const Icon(Icons.close_rounded, size: 18),
                             onPressed: () {
                               _searchController.clear();
                               setState(() => _searchQuery = '');
@@ -115,305 +150,263 @@ class _LabTestsScreenState extends ConsumerState<LabTestsScreen> {
                     ),
                   ),
                 ),
-
                 const SizedBox(height: 10),
-
-                // Department Filter Pills
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: _departments.map((dept) {
-                      final isSelected = _selectedDepartment == dept;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: FilterChip(
-                          selected: isSelected,
-                          label: Text(dept),
-                          labelStyle: TextStyle(
-                            fontSize: 11,
-                            fontWeight: isSelected
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            color: isSelected
-                                ? Colors.white
-                                : AppTheme.textSecondary,
+                SizedBox(
+                  height: 34,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _statusChips.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (context, idx) {
+                      final chip = _statusChips[idx];
+                      final active = _statusFilter == chip;
+                      return GestureDetector(
+                        onTap: () => setState(() => _statusFilter = chip),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(
+                            color:
+                                active ? AppTheme.primary : AppTheme.surfaceMuted,
+                            borderRadius: BorderRadius.circular(18),
                           ),
-                          backgroundColor: Colors.white,
-                          selectedColor: AppTheme.primary,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(20),
-                            side: BorderSide(
-                              color: isSelected
-                                  ? AppTheme.primary
-                                  : AppTheme.border,
+                          child: Text(
+                            chip,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight:
+                                  active ? FontWeight.w800 : FontWeight.w600,
+                              color: active
+                                  ? Colors.white
+                                  : AppTheme.textSecondary,
                             ),
                           ),
-                          onSelected: (_) {
-                            setState(() => _selectedDepartment = dept);
-                          },
                         ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          // Orders List
-          Expanded(
-            child: filteredOrders.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.assignment_late_outlined,
-                            size: 48, color: AppTheme.textMuted),
-                        const SizedBox(height: 12),
-                        const Text(
-                          'No laboratory orders found',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.textSecondary,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          'Try adjusting your search or department filter',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: AppTheme.textMuted,
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(16),
-                    itemCount: filteredOrders.length,
-                    itemBuilder: (context, index) {
-                      final order = filteredOrders[index];
-                      return LabOrderCard(
-                        order: order,
-                        onTap: () => _showOrderDetailSheet(context, order),
-                        onAction: () {
-                          if (order.status == LabOrderStatus.pending) {
-                            ref
-                                .read(labOrdersProvider.notifier)
-                                .updateOrderStatus(
-                                    order.id, LabOrderStatus.collected);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                    'Sample collected for ${order.patientName} (${order.testName})'),
-                                backgroundColor: AppTheme.success,
-                              ),
-                            );
-                          } else if (order.status == LabOrderStatus.collected) {
-                            ref
-                                .read(labOrdersProvider.notifier)
-                                .updateOrderStatus(
-                                    order.id, LabOrderStatus.inAnalysis);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                    '${order.testName} sent to analyzer'),
-                                backgroundColor: AppTheme.primary,
-                              ),
-                            );
-                          } else {
-                            _showOrderDetailSheet(context, order);
-                          }
-                        },
                       );
                     },
                   ),
+                ),
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      _PriorityChip(
+                        label: 'All Priorities',
+                        selected: _selectedPriority == null,
+                        onTap: () => setState(() => _selectedPriority = null),
+                      ),
+                      const SizedBox(width: 6),
+                      ...LabPriority.values.map((p) => Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: _PriorityChip(
+                              label: p.name.toUpperCase(),
+                              selected: _selectedPriority == p,
+                              onTap: () =>
+                                  setState(() => _selectedPriority = p),
+                            ),
+                          )),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (labState.error != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              child: Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF2F2),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.error_outline,
+                        size: 16, color: AppTheme.danger),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(labState.error!,
+                          style: const TextStyle(
+                              fontSize: 12, color: Color(0xFF991B1B))),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          Expanded(
+            child: RefreshIndicator(
+              onRefresh: () => ref.read(labProvider.notifier).loadFromApi(),
+              child: labState.isLoading && labState.orders.isEmpty
+                  ? const Center(
+                      child:
+                          CircularProgressIndicator(color: AppTheme.primary))
+                  : filteredOrders.isEmpty
+                      ? ListView(
+                          children: const [
+                            SizedBox(height: 90),
+                            Center(
+                              child: Icon(Icons.biotech_outlined,
+                                  size: 46, color: AppTheme.textMuted),
+                            ),
+                            SizedBox(height: 10),
+                            Center(
+                              child: Text(
+                                'No laboratory requisitions match your filters.',
+                                style: TextStyle(
+                                    color: AppTheme.textMuted, fontSize: 13),
+                              ),
+                            ),
+                          ],
+                        )
+                      : ListView.builder(
+                          padding: const EdgeInsets.all(16),
+                          itemCount: filteredOrders.length,
+                          itemBuilder: (context, idx) {
+                            final order = filteredOrders[idx];
+                            return LabOrderCard(
+                              order: order,
+                              onTap: () =>
+                                  showLabOrderDetailSheet(context, order),
+                              onAction: () {
+                                final sample = order.samples.isNotEmpty
+                                    ? order.samples.first
+                                    : null;
+                                if (order.status == LabOrderStatus.pending &&
+                                    sample != null) {
+                                  showCollectSampleSheet(
+                                      context, order, sample);
+                                } else if (order.status ==
+                                        LabOrderStatus.collected &&
+                                    sample != null) {
+                                  showReceiveSampleSheet(
+                                      context, order, sample);
+                                } else if (order.status ==
+                                    LabOrderStatus.inLab) {
+                                  showRecordOrEditResultSheet(context, order);
+                                } else {
+                                  showLabOrderDetailSheet(context, order);
+                                }
+                              },
+                            );
+                          },
+                        ),
+            ),
           ),
         ],
       ),
     );
   }
 
-  void _showOrderDetailSheet(BuildContext context, LabTestOrder order) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        padding: const EdgeInsets.all(20),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: AppTheme.border,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      order.testName,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: AppTheme.textPrimary,
-                      ),
-                    ),
-                    Text(
-                      'Order: ${order.orderNumber} • ${order.department}',
-                      style: const TextStyle(
-                          fontSize: 12, color: AppTheme.textSecondary),
-                    ),
-                  ],
-                ),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: AppTheme.primaryLight,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    order.priority.name.toUpperCase(),
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      color: AppTheme.primary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            const Divider(),
-            const SizedBox(height: 12),
-            _buildDetailRow('Patient', order.patientName),
-            _buildDetailRow('PID / Record', order.patientPid),
-            _buildDetailRow('Ward / Room', order.patientRoom),
-            _buildDetailRow('Age & Gender', '${order.patientAge}y, ${order.patientGender}'),
-            _buildDetailRow('Ordering Doctor', order.orderingDoctor),
-            _buildDetailRow('Order Time', order.orderedAt),
-            if (order.sampleId != null)
-              _buildDetailRow('Sample Tube ID', order.sampleId!),
-            const SizedBox(height: 20),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () => Navigator.pop(ctx),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.primary,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                child: const Text('Close'),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDetailRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label,
-              style: const TextStyle(
-                  fontSize: 13, color: AppTheme.textSecondary)),
-          Text(value,
-              style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: AppTheme.textPrimary)),
-        ],
-      ),
-    );
-  }
-
-  void _showNewOrderDialog(BuildContext context) {
-    final patientNameCtrl = TextEditingController();
-    final testNameCtrl = TextEditingController(text: 'Complete Blood Count (CBC)');
-    String department = 'Hematology';
-    LabPriority priority = LabPriority.urgent;
+  void _showCreateOrderDialog(
+      BuildContext context, List<LabPatientRecord> patients) {
+    if (patients.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No patient records available yet.')),
+      );
+      return;
+    }
+    String selectedPatientId = patients.first.id;
+    final testCtrl = TextEditingController(text: 'Complete Blood Count (CBC)');
+    final categoryCtrl = TextEditingController(text: 'Hematology');
+    String sampleType = 'Blood';
+    String priority = 'ROUTINE';
+    final notesCtrl = TextEditingController();
+    bool submitting = false;
 
     showDialog<void>(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: const Text('Create Lab Test Requisition',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+          title: const Text('New Laboratory Requisition',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                TextField(
-                  controller: patientNameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Patient Name',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: testNameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Test Name',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
-                  value: department,
+                  initialValue: selectedPatientId,
+                  isExpanded: true,
                   decoration: const InputDecoration(
-                    labelText: 'Department',
+                    labelText: 'Patient *',
                     border: OutlineInputBorder(),
                   ),
-                  items: ['Hematology', 'Biochemistry', 'Microbiology', 'Immunology']
-                      .map((d) => DropdownMenuItem(value: d, child: Text(d)))
+                  items: patients
+                      .map((p) => DropdownMenuItem(
+                            value: p.id,
+                            child: Text('${p.fullName} (${p.pid})',
+                                overflow: TextOverflow.ellipsis),
+                          ))
                       .toList(),
                   onChanged: (val) {
-                    if (val != null) setDialogState(() => department = val);
+                    if (val != null) {
+                      setDialogState(() => selectedPatientId = val);
+                    }
                   },
                 ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<LabPriority>(
-                  value: priority,
+                const SizedBox(height: 10),
+                TextField(
+                  controller: testCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Priority',
+                    labelText: 'Test Panel *',
                     border: OutlineInputBorder(),
                   ),
-                  items: LabPriority.values
-                      .map((p) => DropdownMenuItem(
-                          value: p, child: Text(p.name.toUpperCase())))
-                      .toList(),
-                  onChanged: (val) {
-                    if (val != null) setDialogState(() => priority = val);
-                  },
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: categoryCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Category',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        initialValue: sampleType,
+                        decoration: const InputDecoration(
+                          labelText: 'Sample',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: const ['Blood', 'Urine', 'Stool', 'Swab', 'Serum']
+                            .map((s) =>
+                                DropdownMenuItem(value: s, child: Text(s)))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) setDialogState(() => sampleType = v);
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        initialValue: priority,
+                        decoration: const InputDecoration(
+                          labelText: 'Priority',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: const ['ROUTINE', 'URGENT', 'STAT']
+                            .map((p) =>
+                                DropdownMenuItem(value: p, child: Text(p)))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) setDialogState(() => priority = v);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: notesCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Clinical Notes',
+                    border: OutlineInputBorder(),
+                  ),
                 ),
               ],
             ),
@@ -424,36 +417,46 @@ class _LabTestsScreenState extends ConsumerState<LabTestsScreen> {
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              onPressed: () {
-                if (patientNameCtrl.text.trim().isEmpty) return;
-                final newOrd = LabTestOrder(
-                  id: 'ord-${DateTime.now().millisecondsSinceEpoch}',
-                  orderNumber: 'ORD-2026-${(1055 + DateTime.now().second)}',
-                  patientName: patientNameCtrl.text.trim(),
-                  patientPid: 'PID-001099',
-                  patientRoom: 'Ward Ambulatory',
-                  patientAge: 32,
-                  patientGender: 'Female',
-                  testName: testNameCtrl.text.trim(),
-                  testCode: 'CBC',
-                  department: department,
-                  priority: priority,
-                  status: LabOrderStatus.pending,
-                  orderedAt: 'Just now',
-                  orderingDoctor: 'Dr. Dawit (Mobile Requisition)',
-                );
-                ref.read(labOrdersProvider.notifier).addOrder(newOrd);
-                Navigator.pop(dialogCtx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Test order registered successfully.'),
-                    backgroundColor: AppTheme.success,
-                  ),
-                );
-              },
+              onPressed: submitting
+                  ? null
+                  : () async {
+                      if (testCtrl.text.trim().isEmpty) return;
+                      setDialogState(() => submitting = true);
+                      try {
+                        await ref.read(labProvider.notifier).createOrder(
+                              patientId: selectedPatientId,
+                              testName: testCtrl.text,
+                              testCategory: categoryCtrl.text,
+                              sampleType: sampleType,
+                              priority: priority,
+                              clinicalNotes: notesCtrl.text,
+                            );
+                        if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content:
+                                  Text('Laboratory requisition created.'),
+                              backgroundColor: AppTheme.success,
+                            ),
+                          );
+                        }
+                      } catch (e) {
+                        setDialogState(() => submitting = false);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                  e.toString().replaceFirst('Exception: ', '')),
+                              backgroundColor: AppTheme.danger,
+                            ),
+                          );
+                        }
+                      }
+                    },
               style: ElevatedButton.styleFrom(backgroundColor: AppTheme.primary),
-              child: const Text('Submit Order',
-                  style: TextStyle(color: Colors.white)),
+              child: Text(submitting ? 'Submitting...' : 'Create Order',
+                  style: const TextStyle(color: Colors.white)),
             ),
           ],
         ),
@@ -462,3 +465,39 @@ class _LabTestsScreenState extends ConsumerState<LabTestsScreen> {
   }
 }
 
+class _PriorityChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _PriorityChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFF0F172A) : Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? const Color(0xFF0F172A) : AppTheme.border,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: selected ? Colors.white : AppTheme.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+}

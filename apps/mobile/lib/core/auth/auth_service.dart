@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../config/env.dart';
 import '../api/endpoints.dart';
 
 /// Represents the authenticated user returned by the API or offline session.
@@ -14,9 +15,13 @@ class AuthUser {
   final String lastName;
   final String role;
   final List<String> roles;
+  final List<String> permissions;
   final String? department;
   final String? phoneNumber;
   final String? licenseNumber;
+  final String? jobTitle;
+  final String? employeeNumber;
+  final String? tenantName;
 
   const AuthUser({
     required this.id,
@@ -26,9 +31,13 @@ class AuthUser {
     this.lastName = '',
     required this.role,
     this.roles = const [],
+    this.permissions = const [],
     this.department,
     this.phoneNumber,
     this.licenseNumber,
+    this.jobTitle,
+    this.employeeNumber,
+    this.tenantName,
   });
 
   factory AuthUser.fromJson(Map<String, dynamic> json) {
@@ -41,8 +50,12 @@ class AuthUser {
             : '');
     final rawRoles = json['roles'] as List<dynamic>? ?? [];
     final rolesList = rawRoles.map((r) => r.toString()).toList();
+    final rawPerms = json['permissions'] as List<dynamic>? ?? [];
+    final permsList = rawPerms.map((p) => p.toString()).toList();
     final roleStr = json['role'] as String? ??
         (rolesList.isNotEmpty ? rolesList.first : 'UNKNOWN');
+    final staffProfile = json['staffProfile'] as Map<String, dynamic>?;
+    final tenant = json['tenant'] as Map<String, dynamic>?;
 
     return AuthUser(
       id: json['id'] as String? ?? '',
@@ -52,9 +65,19 @@ class AuthUser {
       lastName: lName,
       role: roleStr,
       roles: rolesList,
-      department: json['department'] as String?,
-      phoneNumber: json['phoneNumber'] as String?,
-      licenseNumber: json['licenseNumber'] as String?,
+      permissions: permsList,
+      department:
+          json['department'] as String? ?? staffProfile?['department'] as String?,
+      phoneNumber:
+          json['phoneNumber'] as String? ?? staffProfile?['phoneNumber'] as String?,
+      licenseNumber: json['licenseNumber'] as String? ??
+          staffProfile?['licenseNumber'] as String?,
+      jobTitle:
+          json['jobTitle'] as String? ?? staffProfile?['jobTitle'] as String?,
+      employeeNumber: json['employeeNumber'] as String? ??
+          staffProfile?['employeeNumber'] as String?,
+      tenantName:
+          json['tenantName'] as String? ?? tenant?['name'] as String?,
     );
   }
 
@@ -66,9 +89,13 @@ class AuthUser {
         'lastName': lastName,
         'role': role,
         'roles': roles,
+        'permissions': permissions,
         'department': department,
         'phoneNumber': phoneNumber,
         'licenseNumber': licenseNumber,
+        'jobTitle': jobTitle,
+        'employeeNumber': employeeNumber,
+        'tenantName': tenantName,
       };
 
   String get initials {
@@ -116,6 +143,7 @@ class AuthService {
 
   /// Restore a previously saved session from SharedPreferences.
   Future<bool> restoreSession() async {
+    await AppEnv.loadSavedApiBaseUrl();
     final prefs = await SharedPreferences.getInstance();
     final userJson = prefs.getString(_kUser);
     final access = prefs.getString(_kAccess);
@@ -136,7 +164,9 @@ class AuthService {
 
   /// Login against the MCMS API with offline fallback for seed accounts.
   Future<AuthResult> login(String email, String password) async {
+    await AppEnv.loadSavedApiBaseUrl();
     final cleanEmail = email.trim().toLowerCase();
+    String? networkFailure;
 
     // 1. Try real API authentication first
     try {
@@ -146,7 +176,7 @@ class AuthService {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({'email': email.trim(), 'password': password}),
           )
-          .timeout(const Duration(seconds: 4));
+          .timeout(const Duration(seconds: 6));
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -168,17 +198,29 @@ class AuthService {
           refreshToken: refreshToken,
         );
       } else {
-        final body = jsonDecode(response.body) as Map<String, dynamic>?;
-        final message = body?['message'] as String? ??
-            'Login failed (${response.statusCode})';
+        String message = 'Login failed (${response.statusCode})';
+        try {
+          final body = jsonDecode(response.body);
+          if (body is Map<String, dynamic>) {
+            final rawMsg = body['message'];
+            if (rawMsg is String && rawMsg.isNotEmpty) {
+              message = rawMsg;
+            } else if (rawMsg is List && rawMsg.isNotEmpty) {
+              message = rawMsg.join(', ');
+            }
+          }
+        } catch (_) {}
         throw Exception(message);
       }
-    } on SocketException catch (_) {
-      // Network unreachable — fall through to offline check
+    } on SocketException catch (e) {
+      networkFailure =
+          'Cannot reach ${ApiEndpoints.login} (${e.message}). Check API server and Wi-Fi.';
     } on TimeoutException catch (_) {
-      // Network timeout — fall through to offline check
-    } on http.ClientException catch (_) {
-      // HTTP client failure — fall through to offline check
+      networkFailure =
+          'Connection timed out reaching ${ApiEndpoints.login}. Make sure API is running and phone & PC share the same Wi-Fi.';
+    } on http.ClientException catch (e) {
+      networkFailure =
+          'Network error reaching ${ApiEndpoints.login}: ${e.message}';
     }
 
     // 2. Offline fallback for seed accounts
@@ -292,11 +334,22 @@ class AuthService {
       const offlineUser = AuthUser(
         id: 'user-lab-001',
         email: 'lab@mcms.local',
-        displayName: 'Dawit Tadesse (Lab Tech)',
-        firstName: 'Dawit',
+        displayName: 'Getachew Tadesse',
+        firstName: 'Getachew',
         lastName: 'Tadesse',
         role: 'LAB_TECHNICIAN',
         roles: ['LAB_TECHNICIAN'],
+        permissions: [
+          'patients:read',
+          'lab:orders:read',
+          'lab:samples:collect',
+          'lab:results:enter',
+          'lab:results:verify',
+          'sync:push',
+          'sync:pull',
+        ],
+        department: 'Clinical Laboratory',
+        jobTitle: 'Senior Lab Technician',
       );
 
       _currentUser = offlineUser;
@@ -314,9 +367,7 @@ class AuthService {
       );
     }
 
-    throw Exception(
-      'Unable to connect to server. Check Wi-Fi connection or verify credentials.',
-    );
+    throw Exception(networkFailure);
   }
 
   /// Clear all stored session data.

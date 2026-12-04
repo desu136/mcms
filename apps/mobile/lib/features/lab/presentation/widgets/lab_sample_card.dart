@@ -1,31 +1,34 @@
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../data/lab_models.dart';
+import '../../data/lab_repository.dart';
 
 class LabSampleCard extends StatelessWidget {
-  final LabSample sample;
+  final LabOrderSampleItem sample;
   final VoidCallback? onTap;
-  final VoidCallback? onCheckIn;
+  final VoidCallback? onCollect;
+  final VoidCallback? onReceive;
 
   const LabSampleCard({
     super.key,
     required this.sample,
     this.onTap,
-    this.onCheckIn,
+    this.onCollect,
+    this.onReceive,
   });
 
   String get _statusLabel {
     switch (sample.status) {
       case LabSampleStatus.pendingCollection:
-        return 'Pending Collection';
+        return 'Pending Draw';
       case LabSampleStatus.collected:
         return 'Collected';
       case LabSampleStatus.receivedInLab:
-        return 'Received in Lab';
+        return 'In Lab Bench';
       case LabSampleStatus.processed:
         return 'Processed';
       case LabSampleStatus.rejected:
-        return 'Rejected';
+        return 'Cancelled';
     }
   }
 
@@ -34,9 +37,9 @@ class LabSampleCard extends StatelessWidget {
       case LabSampleStatus.pendingCollection:
         return AppTheme.warning;
       case LabSampleStatus.collected:
-        return AppTheme.primary;
+        return AppTheme.cyan;
       case LabSampleStatus.receivedInLab:
-        return AppTheme.purple;
+        return AppTheme.primary;
       case LabSampleStatus.processed:
         return AppTheme.success;
       case LabSampleStatus.rejected:
@@ -66,38 +69,44 @@ class LabSampleCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Top: Specimen Barcode & Status
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: AppTheme.surfaceMuted,
-                        borderRadius: BorderRadius.circular(8),
+                Flexible(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: AppTheme.surfaceMuted,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Icon(Icons.qr_code_2_rounded,
+                            size: 16, color: AppTheme.textPrimary),
                       ),
-                      child: const Icon(Icons.qr_code_2_rounded,
-                          size: 16, color: AppTheme.textPrimary),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      sample.sampleId,
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 13,
-                        fontWeight: FontWeight.w800,
-                        color: AppTheme.textPrimary,
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          sample.sampleId,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.textPrimary,
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
+                const SizedBox(width: 8),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
-                    color: _statusColor.withValues(alpha: 0.1),
+                    color: _statusColor.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
@@ -111,12 +120,11 @@ class LabSampleCard extends StatelessWidget {
                 ),
               ],
             ),
-
             const SizedBox(height: 10),
-
-            // Patient Info & Test Name
             Text(
               sample.patientName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w700,
@@ -125,32 +133,43 @@ class LabSampleCard extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             Text(
-              '${sample.patientPid} • ${sample.testName} (${sample.department})',
+              '${sample.patientPid} • ${sample.orderNumber} • ${sample.testName}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(
                 fontSize: 12,
                 color: AppTheme.textSecondary,
               ),
             ),
-
+            if (sample.collectedAt != null || sample.receivedAt != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                sample.receivedAt != null
+                    ? 'Received in Lab: ${formatLabDateTime(sample.receivedAt)}'
+                    : 'Collected: ${formatLabDateTime(sample.collectedAt)}',
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppTheme.textMuted,
+                ),
+              ),
+            ],
             const SizedBox(height: 10),
-
-            // Tube & Specimen Type Pills
             Row(
               children: [
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: AppTheme.cyanLight,
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
                       const Icon(Icons.water_drop_rounded,
                           size: 11, color: AppTheme.cyan),
                       const SizedBox(width: 4),
                       Text(
-                        sample.specimenType,
+                        sample.sampleType,
                         style: const TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.w700,
@@ -160,41 +179,68 @@ class LabSampleCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                const SizedBox(width: 6),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: AppTheme.purpleLight,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    sample.tubeColor,
-                    style: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.purple,
+                if (sample.tubeType != null && sample.tubeType!.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppTheme.purpleLight,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        sample.tubeType!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.purple,
+                        ),
+                      ),
                     ),
                   ),
-                ),
+                ],
                 const Spacer(),
-                if (sample.status == LabSampleStatus.collected && onCheckIn != null)
+                if (sample.status == LabSampleStatus.pendingCollection &&
+                    onCollect != null)
                   ElevatedButton(
-                    onPressed: onCheckIn,
+                    onPressed: onCollect,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.purple,
+                      backgroundColor: AppTheme.primary,
                       foregroundColor: Colors.white,
                       elevation: 0,
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 4),
-                      minimumSize: const Size(0, 28),
+                      minimumSize: const Size(0, 30),
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(6),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    child: const Text(
+                      'Collect Sample',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                if (sample.status == LabSampleStatus.collected &&
+                    onReceive != null)
+                  ElevatedButton(
+                    onPressed: onReceive,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.cyan,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      minimumSize: const Size(0, 30),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
                       ),
                     ),
                     child: const Text(
                       'Receive in Lab',
-                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700),
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
                     ),
                   ),
               ],
@@ -205,4 +251,3 @@ class LabSampleCard extends StatelessWidget {
     );
   }
 }
-

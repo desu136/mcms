@@ -113,6 +113,21 @@ class ApiEndpoints {
   static Uri collectSample(String orderId, String sampleId) => Uri.parse(
       '${AppEnv.apiBaseUrl}/lab-orders/${Uri.encodeComponent(orderId)}/samples/${Uri.encodeComponent(sampleId)}/collect');
 
+  static Uri receiveSample(String orderId, String sampleId) => Uri.parse(
+      '${AppEnv.apiBaseUrl}/lab-orders/${Uri.encodeComponent(orderId)}/samples/${Uri.encodeComponent(sampleId)}/receive');
+
+  static Uri labOrderResults(String orderId) => Uri.parse(
+      '${AppEnv.apiBaseUrl}/lab-orders/${Uri.encodeComponent(orderId)}/results');
+
+  static Uri labResultById(String orderId, String resultId) => Uri.parse(
+      '${AppEnv.apiBaseUrl}/lab-orders/${Uri.encodeComponent(orderId)}/results/${Uri.encodeComponent(resultId)}');
+
+  static Uri verifyLabResult(String orderId, String resultId) => Uri.parse(
+      '${AppEnv.apiBaseUrl}/lab-orders/${Uri.encodeComponent(orderId)}/results/${Uri.encodeComponent(resultId)}/verify');
+
+  static Uri verifyLabOrder(String orderId) => Uri.parse(
+      '${AppEnv.apiBaseUrl}/lab-orders/${Uri.encodeComponent(orderId)}/verify');
+
   // ─── Clinical: Admissions ─────────────────────────────────────────────────
   static Uri admissions([Map<String, String>? queryParams]) {
     final base = Uri.parse('${AppEnv.apiBaseUrl}/admissions');

@@ -45,7 +45,7 @@ const navItems: Array<{ id: LabTab; label: string; icon: React.ElementType; badg
   { id: 'patients', label: 'Patient Lookup', icon: Users },
   { id: 'inventory', label: 'Inventory', icon: CalendarDays },
   { id: 'reports', label: 'Reports', icon: FileBarChart2 },
-  { id: 'messages', label: 'Messages', icon: MessageSquare, badge: 3 },
+  { id: 'messages', label: 'Messages', icon: MessageSquare },
   { id: 'profile', label: 'Profile & Settings', icon: Settings },
 ];
 

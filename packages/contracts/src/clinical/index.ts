@@ -344,7 +344,9 @@ export interface LabSampleDTO {
   sampleType: string;
   tubeType?: string | null;
   status: string;
+  collectedByName?: string | null;
   collectedAt?: string | null;
+  receivedByName?: string | null;
   receivedAt?: string | null;
 }
 
@@ -356,9 +358,20 @@ export interface LabResultDTO {
   unit?: string | null;
   referenceRange?: string | null;
   isAbnormal: boolean;
+  performedById?: string | null;
+  performedByName?: string | null;
   performedAt: string;
+  verifiedById?: string | null;
+  verifiedByName?: string | null;
   verifiedAt?: string | null;
   notes?: string | null;
+}
+
+export interface RequestedLabTestDTO {
+  testName: string;
+  testCategory?: string | null;
+  sampleType?: string | null;
+  tubeType?: string | null;
 }
 
 export interface LabOrderDTO {
@@ -369,12 +382,21 @@ export interface LabOrderDTO {
   patientId: string;
   patientName: string;
   patientPid: string;
+  patientGender?: string | null;
+  patientDateOfBirth?: string | null;
+  patientPhone?: string | null;
+  patientEmail?: string | null;
+  patientAddress?: string | null;
+  patientCity?: string | null;
+  patientBloodType?: string | null;
+  patientAllergies?: string | null;
   orderingDoctorId: string;
   orderingDoctorName?: string | null;
   orderNumber: string;
   priority: string;
   status: string;
   clinicalNotes?: string | null;
+  requestedTests?: RequestedLabTestDTO[];
   orderedAt: string;
   samples: LabSampleDTO[];
   results: LabResultDTO[];
@@ -407,8 +429,22 @@ export interface RecordLabResultRequest {
   notes?: string;
 }
 
+export interface UpdateLabResultRequest {
+  testName?: string;
+  testCategory?: string;
+  value?: string;
+  unit?: string;
+  referenceRange?: string;
+  isAbnormal?: boolean;
+  notes?: string;
+}
+
 export interface CollectSampleRequest {
   sampleId: string;
   sampleType: string;
   tubeType?: string;
+}
+
+export interface ReceiveSampleRequest {
+  notes?: string;
 }

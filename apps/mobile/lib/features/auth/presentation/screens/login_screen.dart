@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../config/env.dart';
 import '../../../../core/auth/auth_provider.dart';
 
 import '../../../../core/storage/sqlite_database.dart';
@@ -24,12 +25,25 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _passwordCtrl = TextEditingController();
   bool _obscurePassword = true;
   bool _isLoading = false;
+  bool _showServerConfig = false;
   String? _error;
+  final _serverUrlCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    AppEnv.loadSavedApiBaseUrl().then((_) {
+      if (mounted) {
+        setState(() => _serverUrlCtrl.text = AppEnv.apiBaseUrl);
+      }
+    });
+  }
 
   @override
   void dispose() {
     _emailCtrl.dispose();
     _passwordCtrl.dispose();
+    _serverUrlCtrl.dispose();
     super.dispose();
   }
 
@@ -136,6 +150,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final authState = ref.watch(authProvider);
+    final displayError = _error ?? authState.error;
+    final busy = _isLoading || authState.isSubmitting;
+
     return Scaffold(
       backgroundColor: const Color(0xFF0F172A),
       body: SafeArea(
@@ -216,7 +234,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   const SizedBox(height: 36),
 
                   // Error banner
-                  if (_error != null) ...[
+                  if (displayError != null) ...[
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                       decoration: BoxDecoration(
@@ -233,7 +251,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(
-                              _error!,
+                              displayError,
                               style: const TextStyle(
                                 color: Color(0xFFFCA5A5),
                                 fontSize: 13,
@@ -307,7 +325,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           height: 50,
                           child: DecoratedBox(
                             decoration: BoxDecoration(
-                              gradient: _isLoading
+                              gradient: busy
                                   ? null
                                   : const LinearGradient(
                                       colors: [
@@ -317,11 +335,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                       begin: Alignment.centerLeft,
                                       end: Alignment.centerRight,
                                     ),
-                              color: _isLoading ? const Color(0xFF1E293B) : null,
+                              color: busy ? const Color(0xFF1E293B) : null,
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: ElevatedButton(
-                              onPressed: _isLoading ? null : _handleLogin,
+                              onPressed: busy ? null : _handleLogin,
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: Colors.transparent,
                                 shadowColor: Colors.transparent,
@@ -329,7 +347,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                               ),
-                              child: _isLoading
+                              child: busy
                                   ? const SizedBox(
                                       width: 20,
                                       height: 20,
@@ -349,6 +367,102 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             ),
                           ),
                         ),
+                        const SizedBox(height: 10),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            onPressed: () => setState(
+                                () => _showServerConfig = !_showServerConfig),
+                            icon: Icon(
+                              Icons.dns_outlined,
+                              size: 15,
+                              color: Colors.blueGrey.shade400,
+                            ),
+                            label: Text(
+                              _showServerConfig
+                                  ? 'Hide Server URL'
+                                  : 'Server: ${AppEnv.apiBaseUrl}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: Colors.blueGrey.shade400,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (_showServerConfig) ...[
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1E293B),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: const Color(0xFF334155)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                TextField(
+                                  controller: _serverUrlCtrl,
+                                  style: const TextStyle(
+                                      color: Color(0xFFF8FAFC), fontSize: 12),
+                                  decoration: const InputDecoration(
+                                    labelText: 'API Base URL',
+                                    labelStyle: TextStyle(
+                                        color: Color(0xFF94A3B8), fontSize: 12),
+                                    hintText: 'http://127.0.0.1:3001/api/v1',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  children: [
+                                    ActionChip(
+                                      label: const Text('USB (127.0.0.1)',
+                                          style: TextStyle(fontSize: 11)),
+                                      onPressed: () => setState(() =>
+                                          _serverUrlCtrl.text =
+                                              'http://127.0.0.1:3001/api/v1'),
+                                    ),
+                                    ActionChip(
+                                      label: const Text('Wi-Fi (192.168.137.138)',
+                                          style: TextStyle(fontSize: 11)),
+                                      onPressed: () => setState(() =>
+                                          _serverUrlCtrl.text =
+                                              'http://192.168.137.138:3001/api/v1'),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                ElevatedButton(
+                                  onPressed: () async {
+                                    await AppEnv.setApiBaseUrl(
+                                        _serverUrlCtrl.text);
+                                    if (!context.mounted) return;
+                                    setState(() => _showServerConfig = false);
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                            'Server URL set to ${AppEnv.apiBaseUrl}'),
+                                      ),
+                                    );
+                                  },
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF0EA5E9),
+                                    foregroundColor: const Color(0xFF0F172A),
+                                  ),
+                                  child: const Text('Save Server URL',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 12)),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                        ],
                         const SizedBox(height: 18),
                         Row(
                           children: [
@@ -514,7 +628,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             icon: const Icon(Icons.science_outlined,
                                 color: Color(0xFF22D3EE), size: 19),
                             label: const Text(
-                              'Lab Technician (Dawit Tadesse)',
+                              'Lab Technician (Getachew Tadesse)',
                               style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w700,

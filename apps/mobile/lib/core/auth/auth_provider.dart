@@ -10,16 +10,22 @@ class AuthState {
   final AuthStatus status;
   final AuthUser? user;
   final String? error;
+  final bool isSubmitting;
 
   const AuthState({
     required this.status,
     this.user,
     this.error,
+    this.isSubmitting = false,
   });
 
   const AuthState.loading() : this(status: AuthStatus.loading);
-  const AuthState.unauthenticated({String? error})
-      : this(status: AuthStatus.unauthenticated, error: error);
+  const AuthState.unauthenticated({String? error, bool isSubmitting = false})
+      : this(
+          status: AuthStatus.unauthenticated,
+          error: error,
+          isSubmitting: isSubmitting,
+        );
   const AuthState.authenticated(AuthUser user)
       : this(status: AuthStatus.authenticated, user: user);
 
@@ -50,13 +56,15 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> login(String email, String password) async {
-    state = const AuthState.loading();
+    // Keep status = unauthenticated so _AuthRouter does not unmount LoginScreen
+    // and wipe out validation/error banners while signing in.
+    state = const AuthState.unauthenticated(isSubmitting: true);
     try {
       final result = await _service.login(email, password);
       state = AuthState.authenticated(result.user);
     } catch (e) {
       final msg = e.toString().replaceFirst('Exception: ', '');
-      state = AuthState.unauthenticated(error: msg);
+      state = AuthState.unauthenticated(error: msg, isSubmitting: false);
       rethrow;
     }
   }

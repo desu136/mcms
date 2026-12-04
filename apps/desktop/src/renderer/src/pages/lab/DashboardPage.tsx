@@ -1,1330 +1,951 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { useAuth } from '../../auth/AuthContext';
-import { fetchLabOrders } from '../../api/clinical';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   FlaskConical,
   TestTube2,
+  Plus,
   Clock,
-  Settings,
   CheckCircle2,
   AlertTriangle,
-  Calendar,
-  ChevronLeft,
-  ChevronRight,
-  Scan,
-  FileText,
-  PlusCircle,
-  Printer,
-  History,
-  Package,
-  Bell,
-  ArrowRightLeft,
-  Activity,
-  Layers,
-  ClipboardList,
-  ShieldAlert,
-  BarChart3,
-  Check,
-  X,
   Search,
+  ChevronRight,
+  ScanLine,
+  FileCheck,
+  Users,
+  Package,
+  RefreshCw,
+  ArrowUpRight,
+  Loader2,
+  AlertCircle,
+  X,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
   PieChart,
   Pie,
   Cell,
-  Tooltip,
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Legend,
 } from 'recharts';
+import type { LabOrderDTO } from '@mcms/contracts';
+import { useAuth } from '../../auth/AuthContext';
+import { fetchLabOrders, receiveLabSample, recordLabResult } from '../../api/clinical';
+import { LabPageShell } from '../../components/lab/LabPageShell';
+import { LabStatCard } from '../../components/lab/LabStatCard';
+import {
+  getOrderPrimaryTest,
+  getOrderDepartment,
+  formatLabDateTime,
+  getErrorMessage,
+} from '../../components/lab/labHelpers';
 
 export interface DashboardPageProps {
-  onNavigateTab?: (tab: string) => void;
+  onNavigateTab?: (tab: string, opts?: { orderId?: string; patientId?: string }) => void;
   onOpenNewOrder?: () => void;
   onOpenCollectSample?: () => void;
-  onOpenEnterResult?: (order?: any) => void;
+  onOpenEnterResult?: () => void;
 }
 
-// 5 KPI Stat Cards
-const STAT_CARDS = [
-  {
-    title: 'Total Samples',
-    value: 48,
-    change: '↑ 12%',
-    trend: 'up',
-    label: 'vs. yesterday',
-    icon: TestTube2,
-    iconBg: 'bg-cyan-50 border-cyan-100',
-    iconColor: 'text-cyan-600',
-  },
-  {
-    title: 'Pending Tests',
-    value: 15,
-    change: '↑ 7%',
-    trend: 'up',
-    label: 'vs. yesterday',
-    icon: Clock,
-    iconBg: 'bg-amber-50 border-amber-100',
-    iconColor: 'text-amber-500',
-  },
-  {
-    title: 'In Processing',
-    value: 12,
-    change: '↑ 20%',
-    trend: 'up',
-    label: 'vs. yesterday',
-    icon: Settings,
-    iconBg: 'bg-blue-50 border-blue-100',
-    iconColor: 'text-blue-600',
-  },
-  {
-    title: 'Completed Tests',
-    value: 21,
-    change: '↑ 18%',
-    trend: 'up',
-    label: 'vs. yesterday',
-    icon: CheckCircle2,
-    iconBg: 'bg-emerald-50 border-emerald-100',
-    iconColor: 'text-emerald-600',
-  },
-  {
-    title: 'Abnormal Results',
-    value: 3,
-    change: '↓ 50%',
-    trend: 'down',
-    label: 'vs. yesterday',
-    icon: AlertTriangle,
-    iconBg: 'bg-rose-50 border-rose-100',
-    iconColor: 'text-rose-500',
-  },
-];
+const CHART_COLORS = ['#2563EB', '#06B6D4', '#8B5CF6', '#10B981', '#F59E0B', '#EC4899'];
 
-// Today's Summary Donut Chart Data
-const TODAYS_SUMMARY_DATA = [
-  { name: 'Completed', value: 21, percent: '44%', color: '#10b981' },
-  { name: 'In Process', value: 12, percent: '25%', color: '#8b5cf6' },
-  { name: 'Pending', value: 15, percent: '31%', color: '#f59e0b' },
-  { name: 'Abnormal', value: 3, percent: '6%', color: '#ef4444' },
-];
-
-// Sample Processing Overview Line Chart Data (Last 7 Days)
-const PROCESSING_OVERVIEW_DATA = [
-  { date: 'Oct 13', completed: 18, pending: 8, inProcess: 5 },
-  { date: 'Oct 14', completed: 23, pending: 10, inProcess: 7 },
-  { date: 'Oct 15', completed: 26, pending: 12, inProcess: 9 },
-  { date: 'Oct 16', completed: 24, pending: 15, inProcess: 8 },
-  { date: 'Oct 17', completed: 22, pending: 11, inProcess: 10 },
-  { date: 'Oct 18', completed: 27, pending: 13, inProcess: 12 },
-  { date: 'Oct 19', completed: 28, pending: 15, inProcess: 12 },
-];
-
-// Test Type Distribution Donut Chart Data
-const TEST_TYPE_DISTRIBUTION_DATA = [
-  { name: 'Hematology', value: 16, percent: '33%', color: '#3b82f6' },
-  { name: 'Biochemistry', value: 12, percent: '25%', color: '#06b6d4' },
-  { name: 'Microbiology', value: 8, percent: '17%', color: '#a855f7' },
-  { name: 'Immunology', value: 6, percent: '13%', color: '#f59e0b' },
-  { name: 'Others', value: 6, percent: '12%', color: '#64748b' },
-];
-
-// Recent Samples Table Data (Right Column Card 2)
-const RECENT_SAMPLES = [
-  {
-    id: 'SMP-2026-0018',
-    patient: 'Aster Mulu',
-    test: 'CBC',
-    status: 'Processing',
-    statusVariant: 'blue',
-    received: '08:20 AM',
-  },
-  {
-    id: 'SMP-2026-0019',
-    patient: 'Samuel Girma',
-    test: 'RBS',
-    status: 'Pending',
-    statusVariant: 'amber',
-    received: '09:15 AM',
-  },
-  {
-    id: 'SMP-2026-0020',
-    patient: 'Lidya Kebede',
-    test: 'Urine Analysis',
-    status: 'In Lab',
-    statusVariant: 'purple',
-    received: '10:00 AM',
-  },
-  {
-    id: 'SMP-2026-0021',
-    patient: 'Getachew Tadese',
-    test: 'LFT',
-    status: 'Completed',
-    statusVariant: 'emerald',
-    received: '11:10 AM',
-  },
-  {
-    id: 'SMP-2026-0022',
-    patient: 'Betlehem Abebe',
-    test: 'KFT',
-    status: 'Processing',
-    statusVariant: 'blue',
-    received: '11:30 AM',
-  },
-];
-
-// Pending Tests & Tasks (Row 3 Left)
-const PENDING_TESTS_TASKS = [
-  {
-    priority: 'High',
-    priorityVariant: 'rose',
-    patient: 'Samuel Girma',
-    test: 'RBS',
-    sampleId: 'SMP-2026-0019',
-    time: '09:15 AM',
-  },
-  {
-    priority: 'High',
-    priorityVariant: 'rose',
-    patient: 'Lidya Kebede',
-    test: 'Urine Analysis',
-    sampleId: 'SMP-2026-0020',
-    time: '10:00 AM',
-  },
-  {
-    priority: 'Medium',
-    priorityVariant: 'amber',
-    patient: 'Tigist Alemu',
-    test: 'Stool Examination',
-    sampleId: 'SMP-2026-0024',
-    time: '02:20 PM',
-  },
-  {
-    priority: 'Medium',
-    priorityVariant: 'amber',
-    patient: 'Aster Mulu',
-    test: 'Blood Culture',
-    sampleId: 'SMP-2026-0025',
-    time: '03:10 PM',
-  },
-  {
-    priority: 'Low',
-    priorityVariant: 'emerald',
-    patient: 'Yonas Gebre',
-    test: 'Hepatitis B Ag',
-    sampleId: 'SMP-2026-0027',
-    time: '05:00 PM',
-  },
-];
-
-// Test Result Alerts (Row 3 Center)
-const TEST_RESULT_ALERTS = [
-  {
-    id: 'alt-1',
-    title: 'High WBC Count',
-    patientTest: 'Samuel Girma – CBC',
-    date: 'Oct 19, 2026 • 08:45 AM',
-    severity: 'critical',
-  },
-  {
-    id: 'alt-2',
-    title: 'Positive for Malaria',
-    patientTest: 'Getachew Tadese – Malaria Test',
-    date: 'Oct 19, 2026 • 10:30 AM',
-    severity: 'critical',
-  },
-  {
-    id: 'alt-3',
-    title: 'Low Hemoglobin',
-    patientTest: 'Lidya Kebede – CBC',
-    date: 'Oct 19, 2026 • 11:15 AM',
-    severity: 'warning',
-  },
-];
-
-// Recent Tests (Row 4 Left)
-const RECENT_TESTS = [
-  { name: 'CBC', patients: 16, completed: 14, tat: '2.5 hrs' },
-  { name: 'RBS', patients: 12, completed: 10, tat: '1.2 hrs' },
-  { name: 'Urine Analysis', patients: 8, completed: 6, tat: '1.8 hrs' },
-  { name: 'LFT', patients: 6, completed: 5, tat: '2.1 hrs' },
-  { name: 'KFT', patients: 4, completed: 3, tat: '2.4 hrs' },
-];
-
-// Laboratory Handover (Row 4 Center)
-const LAB_HANDOVER = [
-  {
-    sampleId: 'SMP-2026-0018',
-    collected: '08:20 AM',
-    handoverTime: '10:15 AM',
-    status: 'Delivered',
-    statusVariant: 'emerald',
-  },
-  {
-    sampleId: 'SMP-2026-0019',
-    collected: '09:15 AM',
-    handoverTime: '11:00 AM',
-    status: 'Delivered',
-    statusVariant: 'emerald',
-  },
-  {
-    sampleId: 'SMP-2026-0020',
-    collected: '10:00 AM',
-    handoverTime: '11:45 AM',
-    status: 'In Lab',
-    statusVariant: 'purple',
-  },
-  {
-    sampleId: 'SMP-2026-0021',
-    collected: '11:10 AM',
-    handoverTime: '12:30 PM',
-    status: 'Pending',
-    statusVariant: 'amber',
-  },
-  {
-    sampleId: 'SMP-2026-0022',
-    collected: '11:30 AM',
-    handoverTime: '—',
-    status: 'Collected',
-    statusVariant: 'cyan',
-  },
-];
-
-// System Messages (Row 4 Right)
-const SYSTEM_MESSAGES = [
-  {
-    id: 'msg-1',
-    title: 'New test order received',
-    detail: 'Dr. Fitsum Alemu ordered 3 tests',
-    time: '10:42 AM',
-    type: 'info',
-  },
-  {
-    id: 'msg-2',
-    title: 'Critical Result Alert sent',
-    detail: 'Malaria test result notified to Ward 3',
-    time: '10:35 AM',
-    type: 'warning',
-  },
-  {
-    id: 'msg-3',
-    title: 'Hematology Analyzer QC passed',
-    detail: 'Daily calibration check complete',
-    time: '08:00 AM',
-    type: 'success',
-  },
-  {
-    id: 'msg-4',
-    title: 'Low reagent stock warning',
-    detail: 'CBC Diluent remaining: 15%',
-    time: '07:30 AM',
-    type: 'warning',
-  },
-];
-
-function StatusPill({ status, variant }: { status: string; variant: string }) {
-  const styles: Record<string, string> = {
-    blue: 'bg-blue-50 text-blue-700 border border-blue-200/60',
-    amber: 'bg-amber-50 text-amber-700 border border-amber-200/60',
-    purple: 'bg-purple-50 text-purple-700 border border-purple-200/60',
-    emerald: 'bg-emerald-50 text-emerald-700 border border-emerald-200/60',
-    rose: 'bg-rose-50 text-rose-700 border border-rose-200/60',
-    cyan: 'bg-cyan-50 text-cyan-700 border border-cyan-200/60',
-  };
-  return (
-    <span
-      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold ${
-        styles[variant] || styles.blue
-      }`}
-    >
-      {status}
-    </span>
-  );
+function getStatusBadgeClass(status: string): string {
+  switch (status) {
+    case 'VERIFIED':
+    case 'COMPLETED':
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    case 'RESULTED':
+      return 'bg-purple-50 text-purple-700 border-purple-200';
+    case 'IN_LAB':
+    case 'IN_PROGRESS':
+    case 'PROCESSING':
+      return 'bg-blue-50 text-blue-700 border-blue-200';
+    case 'COLLECTED':
+      return 'bg-cyan-50 text-cyan-700 border-cyan-200';
+    case 'CANCELLED':
+      return 'bg-slate-100 text-slate-500 border-slate-200';
+    default:
+      return 'bg-amber-50 text-amber-700 border-amber-200';
+  }
 }
 
 export function DashboardPage({
   onNavigateTab,
   onOpenNewOrder,
   onOpenCollectSample,
-  onOpenEnterResult,
 }: DashboardPageProps) {
-  const { accessToken } = useAuth();
-  const [calendarDate, setCalendarDate] = useState('Oct 19, 2026');
-  const [dayOfWeek, setDayOfWeek] = useState('Tuesday');
+  const { accessToken, user } = useAuth();
+  const [orders, setOrders] = useState<LabOrderDTO[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'IN_LAB' | 'RESULTED' | 'ABNORMAL'>('ALL');
+
+  // Quick Scanner / Receive Modal
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannedCode, setScannedCode] = useState('');
-  const [enterResultModalOpen, setEnterResultModalOpen] = useState(false);
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanFeedback, setScanFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Live KPI state
-  const [kpiTotal, setKpiTotal] = useState<number | null>(null);
-  const [kpiPending, setKpiPending] = useState<number | null>(null);
-  const [kpiProcessing, setKpiProcessing] = useState<number | null>(null);
-  const [kpiCompleted, setKpiCompleted] = useState<number | null>(null);
-  const [kpiAbnormal, setKpiAbnormal] = useState<number | null>(null);
+  // Quick Result Modal
+  const [resultModalOpen, setResultModalOpen] = useState(false);
+  const [selectedOrderId, setSelectedOrderId] = useState('');
+  const [resultTestName, setResultTestName] = useState('');
+  const [resultCategory, setResultCategory] = useState('Hematology');
+  const [resultValue, setResultValue] = useState('');
+  const [resultUnit, setResultUnit] = useState('');
+  const [resultRef, setResultRef] = useState('');
+  const [resultAbnormal, setResultAbnormal] = useState(false);
+  const [resultNotes, setResultNotes] = useState('');
+  const [submittingResult, setSubmittingResult] = useState(false);
+  const [resultError, setResultError] = useState<string | null>(null);
 
-  const loadKpis = useCallback(async () => {
+  const loadOrders = useCallback(async () => {
+    if (!accessToken) return;
+    setLoading(true);
+    setError(null);
     try {
-      const orders = await fetchLabOrders(accessToken);
-      setKpiTotal(orders.length);
-      setKpiPending(orders.filter((o) => o.status === 'PENDING').length);
-      setKpiProcessing(
-        orders.filter((o) => o.status === 'IN_PROGRESS' || o.status === 'PROCESSING').length,
-      );
-      setKpiCompleted(orders.filter((o) => o.status === 'COMPLETED').length);
-      setKpiAbnormal(orders.filter((o) => o.results.some((r) => r.isAbnormal)).length);
-    } catch {
-      // keep nulls — UI shows '—'
+      const data = await fetchLabOrders(accessToken);
+      setOrders(Array.isArray(data) ? data : []);
+    } catch (err) {
+      setError(getErrorMessage(err, 'Unable to load laboratory dashboard metrics.'));
+    } finally {
+      setLoading(false);
     }
   }, [accessToken]);
 
   useEffect(() => {
-    void loadKpis();
-  }, [loadKpis]);
+    void loadOrders();
+  }, [loadOrders]);
 
-  // Derived stat cards using live data (null = loading → shows '—')
-  const liveStatCards = [
-    {
-      title: 'Total Samples',
-      value: kpiTotal ?? '—',
-      change: '',
-      trend: 'up' as const,
-      label: 'all orders',
-      icon: STAT_CARDS[0]!.icon,
-      iconBg: STAT_CARDS[0]!.iconBg,
-      iconColor: STAT_CARDS[0]!.iconColor,
-    },
-    {
-      title: 'Pending Tests',
-      value: kpiPending ?? '—',
-      change: '',
-      trend: 'up' as const,
-      label: 'awaiting processing',
-      icon: STAT_CARDS[1]!.icon,
-      iconBg: STAT_CARDS[1]!.iconBg,
-      iconColor: STAT_CARDS[1]!.iconColor,
-    },
-    {
-      title: 'In Processing',
-      value: kpiProcessing ?? '—',
-      change: '',
-      trend: 'up' as const,
-      label: 'in progress',
-      icon: STAT_CARDS[2]!.icon,
-      iconBg: STAT_CARDS[2]!.iconBg,
-      iconColor: STAT_CARDS[2]!.iconColor,
-    },
-    {
-      title: 'Completed Tests',
-      value: kpiCompleted ?? '—',
-      change: '',
-      trend: 'up' as const,
-      label: 'done today',
-      icon: STAT_CARDS[3]!.icon,
-      iconBg: STAT_CARDS[3]!.iconBg,
-      iconColor: STAT_CARDS[3]!.iconColor,
-    },
-    {
-      title: 'Abnormal Results',
-      value: kpiAbnormal ?? '—',
-      change: '',
-      trend: 'down' as const,
-      label: 'flagged',
-      icon: STAT_CARDS[4]!.icon,
-      iconBg: STAT_CARDS[4]!.iconBg,
-      iconColor: STAT_CARDS[4]!.iconColor,
-    },
-  ];
+  const metrics = useMemo(() => {
+    const active = orders.filter((o) => o.status !== 'CANCELLED');
+    const pending = active.filter((o) => o.status === 'PENDING' || o.status === 'COLLECTED').length;
+    const inLab = active.filter(
+      (o) => o.status === 'IN_LAB' || o.status === 'IN_PROGRESS' || o.status === 'PROCESSING',
+    ).length;
+    const resulted = active.filter((o) => o.status === 'RESULTED').length;
+    const verified = active.filter((o) => o.status === 'VERIFIED' || o.status === 'COMPLETED').length;
+    const abnormal = active.filter((o) => o.results.some((r) => r.isAbnormal)).length;
+    return { total: orders.length, pending, inLab, resulted, verified, abnormal };
+  }, [orders]);
 
-  const handlePrevDay = () => {
-    setCalendarDate('Oct 18, 2026');
-    setDayOfWeek('Monday');
+  // 7-day volume series computed dynamically from orders
+  const weeklyChartData = useMemo(() => {
+    const days: Array<{ key: string; day: string; ordered: number; verified: number }> = [];
+    const now = new Date();
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now);
+      d.setDate(now.getDate() - i);
+      const key = d.toISOString().slice(0, 10);
+      days.push({
+        key,
+        day: d.toLocaleDateString([], { weekday: 'short' }),
+        ordered: 0,
+        verified: 0,
+      });
+    }
+    for (const o of orders) {
+      const key = (o.orderedAt || '').slice(0, 10);
+      const slot = days.find((d) => d.key === key);
+      if (slot) {
+        slot.ordered += 1;
+        if (o.status === 'VERIFIED' || o.status === 'COMPLETED') {
+          slot.verified += 1;
+        }
+      }
+    }
+    return days;
+  }, [orders]);
+
+  // Department distribution pie data
+  const departmentDistribution = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const o of orders) {
+      if (o.status === 'CANCELLED') continue;
+      const dept = getOrderDepartment(o);
+      counts.set(dept, (counts.get(dept) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, value], idx) => ({
+        name,
+        value,
+        color: CHART_COLORS[idx % CHART_COLORS.length]!,
+      }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 6);
+  }, [orders]);
+
+  const workorders = useMemo(() => {
+    return orders
+      .filter((o) => {
+        if (statusFilter === 'PENDING') return o.status === 'PENDING' || o.status === 'COLLECTED';
+        if (statusFilter === 'IN_LAB') {
+          return o.status === 'IN_LAB' || o.status === 'IN_PROGRESS' || o.status === 'PROCESSING';
+        }
+        if (statusFilter === 'RESULTED') return o.status === 'RESULTED';
+        if (statusFilter === 'ABNORMAL') return o.results.some((r) => r.isAbnormal);
+        return o.status !== 'CANCELLED';
+      })
+      .slice(0, 8);
+  }, [orders, statusFilter]);
+
+  const abnormalAlerts = useMemo(() => {
+    const items: Array<{ order: LabOrderDTO; testName: string; value: string; unit: string }> = [];
+    for (const o of orders) {
+      for (const r of o.results) {
+        if (r.isAbnormal) {
+          items.push({ order: o, testName: r.testName, value: r.value, unit: r.unit || '' });
+        }
+      }
+    }
+    return items.slice(0, 5);
+  }, [orders]);
+
+  const actionableForResult = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status === 'COLLECTED' ||
+          o.status === 'IN_LAB' ||
+          o.status === 'IN_PROGRESS' ||
+          o.status === 'PROCESSING' ||
+          o.status === 'RESULTED',
+      ),
+    [orders],
+  );
+
+  const openQuickResultModal = () => {
+    const first = actionableForResult[0];
+    setSelectedOrderId(first?.id || '');
+    setResultTestName(first?.requestedTests?.[0]?.testName || first?.samples[0]?.sampleType || '');
+    setResultCategory(first?.requestedTests?.[0]?.testCategory || 'Hematology');
+    setResultValue('');
+    setResultUnit('');
+    setResultRef('');
+    setResultAbnormal(false);
+    setResultNotes('');
+    setResultError(null);
+    setResultModalOpen(true);
   };
 
-  const handleNextDay = () => {
-    setCalendarDate('Oct 20, 2026');
-    setDayOfWeek('Wednesday');
+  const handleBarcodeLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = scannedCode.trim().toLowerCase();
+    if (!code || !accessToken) return;
+    setScanBusy(true);
+    setScanFeedback(null);
+    try {
+      const match = orders.find(
+        (o) =>
+          o.orderNumber.toLowerCase() === code ||
+          o.samples.some((s) => s.sampleId.toLowerCase() === code),
+      );
+      if (!match) {
+        setScanFeedback({ type: 'err', text: `No active requisition or sample found matching "${scannedCode.trim()}".` });
+        return;
+      }
+      const sample = match.samples.find((s) => s.sampleId.toLowerCase() === code) || match.samples[0];
+      if (sample && sample.status === 'COLLECTED') {
+        await receiveLabSample(match.id, sample.id, { notes: 'Received via Quick Accession Scanner' }, accessToken);
+        await loadOrders();
+        setScanFeedback({
+          type: 'ok',
+          text: `Specimen ${sample.sampleId} (${match.patientName}) received into Lab Bench (IN_LAB).`,
+        });
+      } else {
+        setScannerOpen(false);
+        onNavigateTab?.(match.status === 'PENDING' ? 'samples' : match.status === 'RESULTED' ? 'results' : 'tests', {
+          orderId: match.id,
+        });
+      }
+    } catch (err) {
+      setScanFeedback({ type: 'err', text: getErrorMessage(err, 'Barcode receive failed') });
+    } finally {
+      setScanBusy(false);
+    }
   };
 
-  return (
-    <div className="min-h-screen w-full max-w-[1920px] mx-auto p-3 sm:p-5 lg:p-6 bg-[#F4F7FB] space-y-4">
-      {/* ── TOP SECTION: Main 2-Column Grid (Left: Header + 5 Stat Cards; Right: Today's Summary) ── */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        {/* Left 8.5 Columns: Header Banner + 5 KPI Stat Cards */}
-        <div className="lg:col-span-8 xl:col-span-8 2xl:col-span-9 flex flex-col justify-between space-y-4">
-          {/* Header Row */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-md shadow-blue-500/20">
-                <FlaskConical className="w-6 h-6 stroke-[2]" />
-              </div>
-              <div>
-                <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-                  Laboratory Dashboard
-                </h1>
-                <p className="text-xs text-slate-500 font-medium">
-                  Manage samples, tests, and results efficiently.
-                </p>
-              </div>
-            </div>
+  const handleSubmitQuickResult = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accessToken || !selectedOrderId || !resultTestName.trim() || !resultValue.trim()) {
+      setResultError('Select an order and enter both parameter name and result value.');
+      return;
+    }
+    setSubmittingResult(true);
+    setResultError(null);
+    try {
+      await recordLabResult(
+        selectedOrderId,
+        {
+          testName: resultTestName.trim(),
+          testCategory: resultCategory.trim() || 'General Lab',
+          value: resultValue.trim(),
+          ...(resultUnit.trim() ? { unit: resultUnit.trim() } : {}),
+          ...(resultRef.trim() ? { referenceRange: resultRef.trim() } : {}),
+          isAbnormal: resultAbnormal,
+          ...(resultNotes.trim() ? { notes: resultNotes.trim() } : {}),
+        },
+        accessToken,
+      );
+      setResultModalOpen(false);
+      await loadOrders();
+    } catch (err) {
+      setResultError(getErrorMessage(err, 'Failed to record result'));
+    } finally {
+      setSubmittingResult(false);
+    }
+  };
 
-            {/* Date Card */}
-            <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200/90 shadow-2xs self-start sm:self-auto">
-              <Calendar className="w-4 h-4 text-blue-600 shrink-0" />
-              <div className="text-left">
-                <div className="text-xs font-bold text-slate-800 tracking-tight leading-none">
-                  {calendarDate}
-                </div>
-                <div className="text-[10px] text-slate-400 font-medium leading-none mt-0.5">
-                  {dayOfWeek}
-                </div>
-              </div>
-              <div className="flex items-center gap-0.5 ml-2 border-l border-slate-200 pl-1.5">
-                <button
-                  onClick={handlePrevDay}
-                  className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-slate-700 transition cursor-pointer"
-                  title="Previous Day"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={handleNextDay}
-                  className="p-1 rounded hover:bg-slate-100 text-slate-400 hover:text-slate-700 transition cursor-pointer"
-                  title="Next Day"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
+  const todayLabel = new Date().toLocaleDateString([], {
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+
+  const canCreateOrder =
+    user?.permissions?.includes('lab:orders:create') ||
+    ['DOCTOR', 'CLINIC_ADMIN', 'SUPER_ADMIN'].includes((user?.role || '').toUpperCase());
+
+  const headerContent = (
+    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="flex items-center gap-3.5">
+        <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-cyan-500 text-white flex items-center justify-center shrink-0 shadow-lg shadow-blue-500/25">
+          <FlaskConical className="w-6 h-6 stroke-[2.2]" />
+        </div>
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-800 tracking-tight">
+            Laboratory Overview
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 font-medium">
+            {todayLabel} • Live requisition queue, bench accessioning, and analytical verification
+          </p>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2.5 flex-wrap">
+        <button
+          onClick={() => void loadOrders()}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
+        <button
+          onClick={() => {
+            setScannedCode('');
+            setScanFeedback(null);
+            setScannerOpen(true);
+          }}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition cursor-pointer"
+        >
+          <ScanLine className="w-4 h-4 text-cyan-400" />
+          Scan / Receive Sample
+        </button>
+        <button
+          onClick={openQuickResultModal}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-500/25 transition cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          Quick Enter Result
+        </button>
+      </div>
+    </div>
+  );
+
+  const kpisContent = (
+    <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
+      <LabStatCard
+        title="Total Requisitions"
+        value={loading ? '—' : metrics.total}
+        icon={FlaskConical}
+        color="blue"
+        change={{ value: 'Live', trend: 'neutral', label: 'all clinic orders' }}
+      />
+      <LabStatCard
+        title="Pending / Draw"
+        value={loading ? '—' : metrics.pending}
+        icon={Clock}
+        color="amber"
+        change={{ value: String(metrics.pending), trend: 'neutral', label: 'awaiting bench' }}
+      />
+      <LabStatCard
+        title="In Lab Bench"
+        value={loading ? '—' : metrics.inLab}
+        icon={TestTube2}
+        color="cyan"
+        change={{ value: String(metrics.resulted), trend: 'up', label: 'awaiting verify' }}
+      />
+      <LabStatCard
+        title="Verified & Released"
+        value={loading ? '—' : metrics.verified}
+        icon={CheckCircle2}
+        color="emerald"
+        change={{ value: `${metrics.verified}`, trend: 'up', label: 'doctor visible' }}
+      />
+      <LabStatCard
+        title="Abnormal Findings"
+        value={loading ? '—' : metrics.abnormal}
+        icon={AlertTriangle}
+        color="rose"
+        change={{ value: `${metrics.abnormal}`, trend: metrics.abnormal > 0 ? 'down' : 'neutral', label: 'flagged alerts' }}
+      />
+    </div>
+  );
+
+  const rightPanelContent = (
+    <>
+      {/* Quick Workbench Actions */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs space-y-2.5">
+        <div className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-1">
+          Quick Bench Navigation
+        </div>
+        <button
+          onClick={() => onNavigateTab?.('samples')}
+          className="w-full flex items-center justify-between p-3 rounded-xl bg-blue-50/70 hover:bg-blue-100/70 border border-blue-100 text-left transition cursor-pointer"
+        >
+          <div className="flex items-center gap-2.5">
+            <TestTube2 className="w-4 h-4 text-blue-600" />
+            <div>
+              <div className="text-xs font-bold text-slate-800">Specimen Collection & Receipt</div>
+              <div className="text-[10px] text-slate-500">{metrics.pending} pending / collected</div>
             </div>
           </div>
+          <ChevronRight className="w-4 h-4 text-blue-500" />
+        </button>
 
-          {/* 5 KPI Stat Cards - Compact & displayed at one row without icons */}
-          <div className="grid grid-cols-5 gap-2 sm:gap-2.5 xl:gap-3">
-            {liveStatCards.map((card, idx) => (
-              <div
-                key={idx}
-                className="bg-white rounded-2xl p-2.5 sm:p-3 xl:p-3.5 border border-slate-200/80 shadow-2xs hover:shadow-xs hover:border-slate-300/90 transition-all duration-150 flex flex-col justify-between group min-w-0"
-              >
-                <div>
-                  <div className="text-[11px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate leading-tight">
-                    {card.title}
-                  </div>
-                  <div className="text-xl sm:text-2xl xl:text-3xl font-black text-slate-900 tracking-tight leading-tight mt-1">
-                    {card.value}
-                  </div>
-                </div>
+        <button
+          onClick={() => onNavigateTab?.('results')}
+          className="w-full flex items-center justify-between p-3 rounded-xl bg-purple-50/70 hover:bg-purple-100/70 border border-purple-100 text-left transition cursor-pointer"
+        >
+          <div className="flex items-center gap-2.5">
+            <FileCheck className="w-4 h-4 text-purple-600" />
+            <div>
+              <div className="text-xs font-bold text-slate-800">Result Verification Queue</div>
+              <div className="text-[10px] text-slate-500">{metrics.resulted} awaiting release</div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-purple-500" />
+        </button>
 
-                <div className="mt-2.5 flex items-center gap-1 text-[10px] sm:text-[11px] font-semibold flex-nowrap truncate">
-                  <span
-                    className={`inline-flex items-center gap-0.5 font-bold shrink-0 ${
-                      card.trend === 'up'
-                        ? 'text-emerald-600'
-                        : 'text-rose-500'
-                    }`}
+        <button
+          onClick={() => onNavigateTab?.('patients')}
+          className="w-full flex items-center justify-between p-3 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 text-left transition cursor-pointer"
+        >
+          <div className="flex items-center gap-2.5">
+            <Users className="w-4 h-4 text-slate-600" />
+            <div>
+              <div className="text-xs font-bold text-slate-800">Patient Lab Lookup</div>
+              <div className="text-[10px] text-slate-500">Clinical history & allergies</div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        <button
+          onClick={() => onNavigateTab?.('inventory')}
+          className="w-full flex items-center justify-between p-3 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 text-left transition cursor-pointer"
+        >
+          <div className="flex items-center gap-2.5">
+            <Package className="w-4 h-4 text-slate-600" />
+            <div>
+              <div className="text-xs font-bold text-slate-800">Reagent & Consumables Log</div>
+              <div className="text-[10px] text-slate-500">Bench stock & lot expiry</div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+
+        {canCreateOrder && onOpenNewOrder && (
+          <button
+            onClick={onOpenNewOrder}
+            className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer"
+          >
+            + Open Test Requisitions
+          </button>
+        )}
+      </div>
+
+      {/* Category Distribution */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+            Test Volume by Category
+          </h3>
+          <button
+            onClick={() => onNavigateTab?.('reports')}
+            className="text-[11px] font-bold text-blue-600 hover:underline flex items-center gap-0.5 cursor-pointer"
+          >
+            Analytics <ArrowUpRight className="w-3 h-3" />
+          </button>
+        </div>
+
+        {departmentDistribution.length === 0 ? (
+          <div className="py-10 text-center text-xs text-slate-400">No active category data yet</div>
+        ) : (
+          <div className="grid grid-cols-2 items-center gap-2">
+            <div className="h-40">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={departmentDistribution}
+                    dataKey="value"
+                    nameKey="name"
+                    innerRadius={38}
+                    outerRadius={60}
+                    paddingAngle={3}
                   >
-                    {card.change}
-                  </span>
-                  <span className="text-slate-400 font-medium text-[9px] sm:text-[10px] xl:text-[11px] truncate">
-                    {card.label}
-                  </span>
+                    {departmentDistribution.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+            <div className="space-y-1.5">
+              {departmentDistribution.map((d) => (
+                <div key={d.name} className="flex items-center justify-between text-[11px]">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: d.color }} />
+                    <span className="text-slate-600 font-semibold truncate">{d.name}</span>
+                  </div>
+                  <span className="font-bold text-slate-800 ml-2">{d.value}</span>
                 </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Live Abnormal Findings Alerts */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+            Flagged Abnormal Alerts
+          </h3>
+          <button
+            onClick={() => onNavigateTab?.('results')}
+            className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+          >
+            Review All
+          </button>
+        </div>
+
+        {abnormalAlerts.length === 0 ? (
+          <div className="py-6 text-center text-xs text-slate-400">
+            No abnormal laboratory values flagged
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {abnormalAlerts.map((item, idx) => (
+              <div
+                key={`${item.order.id}-${idx}`}
+                onClick={() => onNavigateTab?.('results', { orderId: item.order.id })}
+                className="p-2.5 rounded-xl bg-rose-50/70 border border-rose-100 hover:border-rose-200 cursor-pointer transition flex items-start justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 truncate">{item.order.patientName}</div>
+                  <div className="text-[11px] text-rose-700 font-semibold truncate">
+                    {item.testName}: {item.value} {item.unit}
+                  </div>
+                </div>
+                <span className="text-[10px] font-mono font-bold text-rose-600 shrink-0">
+                  {item.order.orderNumber}
+                </span>
               </div>
             ))}
           </div>
-        </div>
-
-        {/* Right 3.5 Columns: Today's Summary Card */}
-        <div className="lg:col-span-4 xl:col-span-4 2xl:col-span-3">
-          <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs h-full flex flex-col justify-between hover:shadow-xs transition">
-            <div className="flex items-center justify-between mb-2">
-              <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-                Today&apos;s Summary
-              </h3>
-              <button
-                onClick={() => onNavigateTab?.('reports')}
-                className="text-xs font-bold text-blue-600 hover:text-blue-800 transition cursor-pointer"
-              >
-                View Report
-              </button>
-            </div>
-
-            <div className="flex items-center gap-4 py-1">
-              {/* Donut Chart */}
-              <div className="relative w-28 h-28 shrink-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={TODAYS_SUMMARY_DATA}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={35}
-                      outerRadius={50}
-                      paddingAngle={3}
-                      dataKey="value"
-                      strokeWidth={0}
-                    >
-                      {TODAYS_SUMMARY_DATA.map((entry, i) => (
-                        <Cell key={i} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      formatter={(val: any, name: any) => [`${val}`, name]}
-                      contentStyle={{
-                        borderRadius: '12px',
-                        fontSize: '11px',
-                        fontWeight: 'bold',
-                      }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <span className="text-lg font-black text-slate-900 leading-none">48</span>
-                  <span className="text-[9px] text-slate-400 font-medium leading-none mt-0.5">
-                    Total Samples
-                  </span>
-                </div>
-              </div>
-
-              {/* Legend List */}
-              <div className="space-y-1.5 flex-1 min-w-0 text-xs">
-                {TODAYS_SUMMARY_DATA.map((item) => (
-                  <div key={item.name} className="flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: item.color }}
-                      />
-                      <span className="text-slate-600 font-medium truncate text-xs">
-                        {item.name}
-                      </span>
-                    </div>
-                    <span className="font-bold text-slate-900 shrink-0 text-xs">
-                      {item.value} ({item.percent})
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
+        )}
       </div>
+    </>
+  );
 
-      {/* ── ROW 2: Left 2 Cards (Sample Processing + Test Type) | Right 1 Card (Recent Samples) ── */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        {/* Left 8.5 Columns: 2 Cards */}
-        <div className="lg:col-span-8 xl:col-span-8 2xl:col-span-9 grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Card 1: Sample Processing Overview */}
-          <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2">
-                <Activity className="w-4 h-4 text-blue-600" />
-                <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-                  Sample Processing Overview
-                </h3>
-              </div>
-              <span className="text-[11px] font-bold text-slate-500 bg-slate-50 px-2.5 py-0.5 rounded-lg border border-slate-200/80">
-                Last 7 Days
+  return (
+    <>
+      <LabPageShell header={headerContent} kpis={kpisContent} rightPanel={rightPanelContent}>
+        {error && (
+          <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+            <button
+              onClick={() => void loadOrders()}
+              className="px-3 py-1 rounded-lg bg-white border border-rose-200 text-rose-700 font-bold hover:bg-rose-100 cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* 7-Day Volume Chart */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-2xs">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h2 className="text-sm font-extrabold text-slate-800">7-Day Laboratory Throughput</h2>
+              <p className="text-[11px] text-slate-500">Orders received vs. verified reports released to physicians</p>
+            </div>
+            <div className="flex items-center gap-3 text-[11px] font-bold">
+              <span className="flex items-center gap-1.5 text-slate-600">
+                <span className="w-2.5 h-2.5 rounded-xs bg-blue-600" /> Ordered
+              </span>
+              <span className="flex items-center gap-1.5 text-slate-600">
+                <span className="w-2.5 h-2.5 rounded-xs bg-emerald-500" /> Verified
               </span>
             </div>
-
-            <div className="w-full h-48 sm:h-52">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart
-                  data={PROCESSING_OVERVIEW_DATA}
-                  margin={{ top: 10, right: 10, left: -22, bottom: 0 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
-                  <XAxis
-                    dataKey="date"
-                    tick={{ fontSize: 10, fill: '#94a3b8', fontWeight: 500 }}
-                    axisLine={{ stroke: '#e2e8f0' }}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    domain={[0, 40]}
-                    ticks={[0, 10, 20, 30, 40]}
-                    tick={{ fontSize: 10, fill: '#94a3b8', fontWeight: 500 }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      borderRadius: '12px',
-                      fontSize: '11px',
-                      fontWeight: 'bold',
-                      border: '1px solid #e2e8f0',
-                    }}
-                  />
-                  <Legend
-                    verticalAlign="bottom"
-                    height={24}
-                    iconType="circle"
-                    iconSize={7}
-                    wrapperStyle={{ fontSize: '11px', fontWeight: 600, color: '#64748b' }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="completed"
-                    name="Completed"
-                    stroke="#10b981"
-                    strokeWidth={2.5}
-                    dot={{ r: 3, fill: '#10b981', strokeWidth: 1.5, stroke: '#fff' }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="pending"
-                    name="Pending"
-                    stroke="#f59e0b"
-                    strokeWidth={2.5}
-                    dot={{ r: 3, fill: '#f59e0b', strokeWidth: 1.5, stroke: '#fff' }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="inProcess"
-                    name="In Process"
-                    stroke="#3b82f6"
-                    strokeWidth={2.5}
-                    dot={{ r: 3, fill: '#3b82f6', strokeWidth: 1.5, stroke: '#fff' }}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
           </div>
-
-          {/* Card 2: Test Type Distribution */}
-          <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
-            <div className="flex items-center gap-2 mb-2">
-              <Layers className="w-4 h-4 text-blue-600" />
-              <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-                Test Type Distribution
-              </h3>
-            </div>
-
-            <div className="flex items-center gap-4 py-2">
-              <div className="relative w-36 h-36 shrink-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={TEST_TYPE_DISTRIBUTION_DATA}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={42}
-                      outerRadius={60}
-                      paddingAngle={3}
-                      dataKey="value"
-                      strokeWidth={0}
-                    >
-                      {TEST_TYPE_DISTRIBUTION_DATA.map((entry, i) => (
-                        <Cell key={i} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      formatter={(val: any, name: any) => [`${val} tests`, name]}
-                      contentStyle={{
-                        borderRadius: '12px',
-                        fontSize: '11px',
-                        fontWeight: 'bold',
-                      }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <span className="text-xl font-black text-slate-900 leading-none">48</span>
-                  <span className="text-[10px] text-slate-400 font-medium leading-none mt-0.5">
-                    Total Tests
-                  </span>
-                </div>
-              </div>
-
-              <div className="space-y-2 flex-1 min-w-0 text-xs">
-                {TEST_TYPE_DISTRIBUTION_DATA.map((item) => (
-                  <div key={item.name} className="flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: item.color }}
-                      />
-                      <span className="text-slate-700 font-medium truncate text-xs">
-                        {item.name}
-                      </span>
-                    </div>
-                    <span className="font-bold text-slate-900 shrink-0 text-xs">
-                      {item.value} ({item.percent})
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
+          <div className="h-56">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={weeklyChartData}>
+                <XAxis dataKey="day" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                <Tooltip />
+                <Bar dataKey="ordered" name="Ordered" fill="#2563EB" radius={[6, 6, 0, 0]} />
+                <Bar dataKey="verified" name="Verified" fill="#10B981" radius={[6, 6, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
           </div>
         </div>
 
-        {/* Right 3.5 Columns: Recent Samples Table */}
-        <div className="lg:col-span-4 xl:col-span-4 2xl:col-span-3">
-          <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs h-full flex flex-col justify-between hover:shadow-xs transition">
+        {/* Active Workorders Table */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
+          <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-                  Recent Samples
-                </h3>
-                <button
-                  onClick={() => onNavigateTab?.('samples')}
-                  className="text-xs font-bold text-blue-600 hover:text-blue-800 transition cursor-pointer"
-                >
-                  View All
-                </button>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                      <th className="pb-2 font-bold">Sample ID</th>
-                      <th className="pb-2 font-bold">Patient</th>
-                      <th className="pb-2 font-bold">Test</th>
-                      <th className="pb-2 font-bold text-center">Status</th>
-                      <th className="pb-2 font-bold text-right">Received</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-50">
-                    {RECENT_SAMPLES.map((sample) => (
-                      <tr key={sample.id} className="hover:bg-slate-50/70 transition">
-                        <td className="py-2 font-medium text-blue-600 text-[11px] whitespace-nowrap">
-                          {sample.id}
-                        </td>
-                        <td className="py-2 text-slate-800 font-semibold text-[11px] truncate max-w-[90px]">
-                          {sample.patient}
-                        </td>
-                        <td className="py-2 text-slate-600 text-[11px] whitespace-nowrap">
-                          {sample.test}
-                        </td>
-                        <td className="py-2 text-center whitespace-nowrap">
-                          <StatusPill status={sample.status} variant={sample.statusVariant} />
-                        </td>
-                        <td className="py-2 text-right text-slate-400 font-medium text-[11px] whitespace-nowrap">
-                          {sample.received}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <h2 className="text-sm font-extrabold text-slate-800">Active Laboratory Workorders</h2>
+              <p className="text-[11px] text-slate-500">Click any order to open in Tests, Samples, or Results</p>
             </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ── ROW 3: Left 2 Cards (Pending Tests & Tasks + Test Result Alerts) | Right: Quick Actions ── */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        {/* Left 8.5 Columns: 2 Cards */}
-        <div className="lg:col-span-8 xl:col-span-8 2xl:col-span-9 grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Card 1: Pending Tests & Tasks */}
-          <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
-                  <ClipboardList className="w-4 h-4 text-blue-600" />
-                  <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-                    Pending Tests &amp; Tasks
-                  </h3>
-                </div>
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+              {(['ALL', 'PENDING', 'IN_LAB', 'RESULTED', 'ABNORMAL'] as const).map((tab) => (
                 <button
-                  onClick={() => onNavigateTab?.('tests')}
-                  className="text-xs font-bold text-blue-600 hover:text-blue-800 transition cursor-pointer"
+                  key={tab}
+                  onClick={() => setStatusFilter(tab)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition shrink-0 cursor-pointer ${
+                    statusFilter === tab
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
                 >
-                  View All
+                  {tab === 'IN_LAB' ? 'In Lab' : tab === 'ALL' ? 'All Active' : tab.charAt(0) + tab.slice(1).toLowerCase()}
                 </button>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                      <th className="pb-2 font-bold text-left">Priority</th>
-                      <th className="pb-2 font-bold">Patient</th>
-                      <th className="pb-2 font-bold">Test</th>
-                      <th className="pb-2 font-bold">Sample ID</th>
-                      <th className="pb-2 font-bold text-right">Time</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-50">
-                    {PENDING_TESTS_TASKS.map((task, idx) => (
-                      <tr key={idx} className="hover:bg-slate-50/70 transition">
-                        <td className="py-2 whitespace-nowrap">
-                          <StatusPill status={task.priority} variant={task.priorityVariant} />
-                        </td>
-                        <td className="py-2 font-semibold text-slate-800 text-[11px] truncate max-w-[95px]">
-                          {task.patient}
-                        </td>
-                        <td className="py-2 text-slate-600 text-[11px] truncate max-w-[90px]">
-                          {task.test}
-                        </td>
-                        <td className="py-2 font-mono text-slate-500 text-[11px] whitespace-nowrap">
-                          {task.sampleId}
-                        </td>
-                        <td className="py-2 text-right text-slate-400 font-medium text-[11px] whitespace-nowrap">
-                          {task.time}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              ))}
             </div>
           </div>
 
-          {/* Card 2: Test Result Alerts */}
-          <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
-                  <ShieldAlert className="w-4 h-4 text-blue-600" />
-                  <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-                    Test Result Alerts
-                  </h3>
-                </div>
-                <button
-                  onClick={() => onNavigateTab?.('results')}
-                  className="text-xs font-bold text-blue-600 hover:text-blue-800 transition cursor-pointer"
-                >
-                  View All
-                </button>
+          <div className="overflow-x-auto">
+            {loading ? (
+              <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-400">
+                <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                Loading live laboratory workorders...
               </div>
+            ) : workorders.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-400">
+                No workorders match this status filter.
+              </div>
+            ) : (
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50/80 border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <th className="py-3 px-4">Order / Sample</th>
+                    <th className="py-3 px-4">Patient</th>
+                    <th className="py-3 px-4">Requested Panel</th>
+                    <th className="py-3 px-4">Ordered</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {workorders.map((order) => {
+                    const targetTab =
+                      order.status === 'PENDING' || order.status === 'COLLECTED'
+                        ? 'samples'
+                        : order.status === 'RESULTED' || order.status === 'VERIFIED' || order.status === 'COMPLETED'
+                        ? 'results'
+                        : 'tests';
 
-              <div className="space-y-3">
-                {TEST_RESULT_ALERTS.map((alert) => (
-                  <div
-                    key={alert.id}
-                    onClick={() => onNavigateTab?.('results')}
-                    className="flex items-start gap-3 p-2.5 rounded-xl border border-slate-100 hover:bg-slate-50/70 transition cursor-pointer"
-                  >
-                    <div
-                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                        alert.severity === 'critical'
-                          ? 'bg-rose-50 text-rose-500 border border-rose-200/60'
-                          : 'bg-amber-50 text-amber-500 border border-amber-200/60'
-                      }`}
-                    >
-                      <AlertTriangle className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div
-                        className={`text-xs font-bold leading-tight ${
-                          alert.severity === 'critical' ? 'text-rose-600' : 'text-amber-600'
-                        }`}
+                    return (
+                      <tr
+                        key={order.id}
+                        onClick={() => onNavigateTab?.(targetTab, { orderId: order.id })}
+                        className="hover:bg-blue-50/40 cursor-pointer transition"
                       >
-                        {alert.title}
-                      </div>
-                      <div className="text-[11px] text-slate-600 font-medium mt-0.5 truncate">
-                        {alert.patientTest}
-                      </div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">{alert.date}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right 3.5 Columns: Quick Actions Grid (2x3) */}
-        <div className="lg:col-span-4 xl:col-span-4 2xl:col-span-3">
-          <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs h-full flex flex-col justify-between hover:shadow-xs transition">
-            <div>
-              <div className="flex items-center gap-2 mb-3">
-                <Activity className="w-4 h-4 text-blue-600" />
-                <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-                  Quick Actions
-                </h3>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  onClick={() => setScannerOpen(true)}
-                  className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-blue-50/70 hover:border-blue-200 text-slate-700 hover:text-blue-700 text-xs font-bold transition shadow-2xs group text-left cursor-pointer"
-                >
-                  <Scan className="w-4 h-4 text-blue-600 shrink-0 group-hover:scale-110 transition-transform" />
-                  <span className="leading-tight">Scan Sample Barcode</span>
-                </button>
-
-                <button
-                  onClick={() => {
-                    if (onOpenEnterResult) onOpenEnterResult();
-                    else setEnterResultModalOpen(true);
-                  }}
-                  className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-emerald-50/70 hover:border-emerald-200 text-slate-700 hover:text-emerald-700 text-xs font-bold transition shadow-2xs group text-left cursor-pointer"
-                >
-                  <FileText className="w-4 h-4 text-emerald-600 shrink-0 group-hover:scale-110 transition-transform" />
-                  <span className="leading-tight">Enter Test Result</span>
-                </button>
-
-                <button
-                  onClick={onOpenCollectSample || (() => onNavigateTab?.('samples'))}
-                  className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-cyan-50/70 hover:border-cyan-200 text-slate-700 hover:text-cyan-700 text-xs font-bold transition shadow-2xs group text-left cursor-pointer"
-                >
-                  <PlusCircle className="w-4 h-4 text-cyan-600 shrink-0 group-hover:scale-110 transition-transform" />
-                  <span className="leading-tight">Register New Sample</span>
-                </button>
-
-                <button
-                  onClick={() => window.print()}
-                  className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-purple-50/70 hover:border-purple-200 text-slate-700 hover:text-purple-700 text-xs font-bold transition shadow-2xs group text-left cursor-pointer"
-                >
-                  <Printer className="w-4 h-4 text-purple-600 shrink-0 group-hover:scale-110 transition-transform" />
-                  <span className="leading-tight">Print Labels</span>
-                </button>
-
-                <button
-                  onClick={() => onNavigateTab?.('patients')}
-                  className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-amber-50/70 hover:border-amber-200 text-slate-700 hover:text-amber-700 text-xs font-bold transition shadow-2xs group text-left cursor-pointer"
-                >
-                  <History className="w-4 h-4 text-amber-600 shrink-0 group-hover:scale-110 transition-transform" />
-                  <span className="leading-tight">View Patient History</span>
-                </button>
-
-                <button
-                  onClick={() => onNavigateTab?.('inventory')}
-                  className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-rose-50/70 hover:border-rose-200 text-slate-700 hover:text-rose-700 text-xs font-bold transition shadow-2xs group text-left cursor-pointer"
-                >
-                  <Package className="w-4 h-4 text-rose-600 shrink-0 group-hover:scale-110 transition-transform" />
-                  <span className="leading-tight">Check Inventory</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ── ROW 4: Left 2 Cards (Recent Tests + Lab Handover) | Right 1 Card (System Messages) ── */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        {/* Left 8.5 Columns: 2 Cards */}
-        <div className="lg:col-span-8 xl:col-span-8 2xl:col-span-9 grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Card 1: Recent Tests */}
-          <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
-                  <BarChart3 className="w-4 h-4 text-blue-600" />
-                  <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-                    Recent Tests
-                  </h3>
-                </div>
-                <button
-                  onClick={() => onNavigateTab?.('tests')}
-                  className="text-xs font-bold text-blue-600 hover:text-blue-800 transition cursor-pointer"
-                >
-                  View All
-                </button>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                      <th className="pb-2 font-bold">Test Name</th>
-                      <th className="pb-2 font-bold text-center">Patients</th>
-                      <th className="pb-2 font-bold text-center">Completed</th>
-                      <th className="pb-2 font-bold text-right">Turnaround Time</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-50">
-                    {RECENT_TESTS.map((test, idx) => (
-                      <tr key={idx} className="hover:bg-slate-50/70 transition">
-                        <td className="py-2.5 font-bold text-slate-800 text-[11px]">
-                          {test.name}
+                        <td className="py-3 px-4">
+                          <div className="font-mono font-bold text-slate-900">{order.orderNumber}</div>
+                          <div className="text-[10px] text-slate-400 font-mono">
+                            {order.samples[0]?.sampleId || 'No sample drawn'}
+                          </div>
                         </td>
-                        <td className="py-2.5 text-center text-slate-700 font-semibold text-[11px]">
-                          {test.patients}
+                        <td className="py-3 px-4">
+                          <div className="font-bold text-slate-800">{order.patientName}</div>
+                          <div className="text-[10px] text-slate-400">{order.patientPid}</div>
                         </td>
-                        <td className="py-2.5 text-center text-slate-700 font-semibold text-[11px]">
-                          {test.completed}
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-slate-700">{getOrderPrimaryTest(order)}</div>
+                          <div className="text-[10px] text-slate-400">{getOrderDepartment(order)}</div>
                         </td>
-                        <td className="py-2.5 text-right text-slate-500 font-medium text-[11px]">
-                          {test.tat}
+                        <td className="py-3 px-4 text-slate-500">{formatLabDateTime(order.orderedAt)}</td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${getStatusBadgeClass(
+                              order.status,
+                            )}`}
+                          >
+                            {order.status}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onNavigateTab?.(targetTab, { orderId: order.id });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-600 hover:text-white text-slate-700 font-bold text-[11px] transition cursor-pointer"
+                          >
+                            Open
+                          </button>
                         </td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
-
-          {/* Card 2: Laboratory Handover */}
-          <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs hover:shadow-xs transition flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
-                  <ArrowRightLeft className="w-4 h-4 text-blue-600" />
-                  <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-                    Laboratory Handover
-                  </h3>
-                </div>
-                <button
-                  onClick={() => onNavigateTab?.('samples')}
-                  className="text-xs font-bold text-blue-600 hover:text-blue-800 transition cursor-pointer"
-                >
-                  View All
-                </button>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                      <th className="pb-2 font-bold">Sample ID</th>
-                      <th className="pb-2 font-bold">Collected</th>
-                      <th className="pb-2 font-bold">Handover Time</th>
-                      <th className="pb-2 font-bold text-right">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-50">
-                    {LAB_HANDOVER.map((item, idx) => (
-                      <tr key={idx} className="hover:bg-slate-50/70 transition">
-                        <td className="py-2.5 font-medium text-blue-600 text-[11px] whitespace-nowrap">
-                          {item.sampleId}
-                        </td>
-                        <td className="py-2.5 text-slate-600 text-[11px] whitespace-nowrap">
-                          {item.collected}
-                        </td>
-                        <td className="py-2.5 text-slate-600 text-[11px] whitespace-nowrap">
-                          {item.handoverTime}
-                        </td>
-                        <td className="py-2.5 text-right whitespace-nowrap">
-                          <StatusPill status={item.status} variant={item.statusVariant} />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+          <div className="px-4 py-3 bg-slate-50/70 border-t border-slate-100 flex items-center justify-between text-xs">
+            <span className="text-slate-500 font-medium">
+              Showing {workorders.length} of {orders.length} total orders
+            </span>
+            <button
+              onClick={() => onNavigateTab?.('tests')}
+              className="text-blue-600 font-bold hover:underline cursor-pointer"
+            >
+              View Full Requisition Queue →
+            </button>
           </div>
         </div>
+      </LabPageShell>
 
-        {/* Right 3.5 Columns: System Messages */}
-        <div className="lg:col-span-4 xl:col-span-4 2xl:col-span-3">
-          <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs h-full flex flex-col justify-between hover:shadow-xs transition">
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
-                  <Bell className="w-4 h-4 text-blue-600" />
-                  <h3 className="text-sm font-extrabold text-slate-900 tracking-tight">
-                    System Messages
-                  </h3>
-                </div>
-                <button
-                  onClick={() => onNavigateTab?.('messages')}
-                  className="text-xs font-bold text-blue-600 hover:text-blue-800 transition cursor-pointer"
-                >
-                  View All
-                </button>
-              </div>
-
-              <div className="space-y-2.5">
-                {SYSTEM_MESSAGES.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className="flex items-start gap-2.5 p-2 rounded-xl hover:bg-slate-50 transition cursor-pointer"
-                  >
-                    <div
-                      className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                        msg.type === 'info'
-                          ? 'bg-blue-50 text-blue-600'
-                          : msg.type === 'warning'
-                          ? 'bg-rose-50 text-rose-500'
-                          : 'bg-emerald-50 text-emerald-600'
-                      }`}
-                    >
-                      {msg.type === 'info' && <Bell className="w-3.5 h-3.5" />}
-                      {msg.type === 'warning' && <AlertTriangle className="w-3.5 h-3.5" />}
-                      {msg.type === 'success' && <Check className="w-3.5 h-3.5" />}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-slate-800 truncate">
-                          {msg.title}
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-medium">{msg.time}</span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 truncate mt-0.5">{msg.detail}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ── BARCODE SCANNER MODAL ── */}
+      {/* Barcode / Accession Lookup Modal */}
       {scannerOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-          <div className="bg-white rounded-3xl p-6 max-w-md w-full shadow-2xl border border-slate-200">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-                  <Scan className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-extrabold text-slate-900">Scan Sample Barcode</h3>
-                  <p className="text-xs text-slate-400">Position barcode in front of reader</p>
-                </div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ScanLine className="w-5 h-5 text-blue-600" />
+                <h3 className="text-sm font-extrabold text-slate-900">Quick Accession & Sample Receipt</h3>
               </div>
               <button
                 onClick={() => setScannerOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
-
-            <div className="my-5 p-6 bg-slate-50 rounded-2xl border-2 border-dashed border-slate-300 text-center space-y-3">
-              <div className="w-16 h-16 mx-auto rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center animate-pulse">
-                <Scan className="w-8 h-8" />
-              </div>
-              <div className="text-xs font-bold text-slate-600">Simulate Sample Scan:</div>
-              <div className="flex gap-2">
+            <form onSubmit={(e) => void handleBarcodeLookup(e)} className="p-5 space-y-4">
+              <p className="text-xs text-slate-500">
+                Enter or scan a specimen barcode (<span className="font-mono">SMP-...</span>) or order number (
+                <span className="font-mono">LAB-...</span>) to receive collected samples directly into the lab bench.
+              </p>
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
-                  placeholder="e.g. SMP-2026-0018"
                   value={scannedCode}
                   onChange={(e) => setScannedCode(e.target.value)}
-                  className="flex-1 px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-blue-500"
+                  placeholder="e.g., LAB-10042 or SMP-..."
+                  className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 text-xs font-mono text-slate-800 focus:outline-none focus:border-blue-500"
+                  autoFocus
                 />
-                <button
-                  onClick={() => {
-                    alert(`Scanned: ${scannedCode || 'SMP-2026-0018'}`);
-                    setScannerOpen(false);
-                    onNavigateTab?.('samples');
-                  }}
-                  className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+              </div>
+              {scanFeedback && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-semibold ${
+                    scanFeedback.type === 'ok'
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-rose-50 text-rose-700 border border-rose-200'
+                  }`}
                 >
-                  Verify
+                  {scanFeedback.text}
+                </div>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScannerOpen(false);
+                    onOpenCollectSample?.();
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Go to Sample Queue
+                </button>
+                <button
+                  type="submit"
+                  disabled={scanBusy || !scannedCode.trim()}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                >
+                  {scanBusy ? 'Processing...' : 'Lookup / Receive'}
                 </button>
               </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                onClick={() => setScannerOpen(false)}
-                className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
+            </form>
           </div>
         </div>
       )}
 
-      {/* ── ENTER RESULT MODAL ── */}
-      {enterResultModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-          <div className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-slate-200">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-                  <FileText className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-extrabold text-slate-900">Enter Lab Test Result</h3>
-                  <p className="text-xs text-slate-400">Record quantitative or qualitative result</p>
-                </div>
-              </div>
+      {/* Quick Enter Result Modal */}
+      {resultModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900">Record Laboratory Finding</h3>
               <button
-                onClick={() => setEnterResultModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+                onClick={() => setResultModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
+            <form onSubmit={(e) => void handleSubmitQuickResult(e)} className="p-5 space-y-3.5 text-xs">
+              {actionableForResult.length === 0 ? (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-800">
+                  No collected or in-lab orders are ready for result entry. Collect and receive a specimen first.
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Active Requisition</label>
+                    <select
+                      value={selectedOrderId}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        setSelectedOrderId(id);
+                        const ord = actionableForResult.find((o) => o.id === id);
+                        if (ord) {
+                          setResultTestName(ord.requestedTests?.[0]?.testName || ord.samples[0]?.sampleType || '');
+                          setResultCategory(ord.requestedTests?.[0]?.testCategory || 'Hematology');
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-800 focus:outline-none focus:border-blue-500"
+                    >
+                      {actionableForResult.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.orderNumber} — {o.patientName} ({o.status})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-            <div className="my-4 space-y-3 text-xs">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Select Order / Sample
-                </label>
-                <select className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-800">
-                  <option>ORD-1024 — Aster Mulu (CBC / SMP-2026-0018)</option>
-                  <option>ORD-1025 — Samuel Girma (RBS / SMP-2026-0019)</option>
-                  <option>ORD-1026 — Lidya Kebede (Urine Analysis / SMP-2026-0020)</option>
-                </select>
-              </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Test Parameter *</label>
+                      <input
+                        type="text"
+                        value={resultTestName}
+                        onChange={(e) => setResultTestName(e.target.value)}
+                        placeholder="e.g. Hemoglobin"
+                        required
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-800 focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Category</label>
+                      <input
+                        type="text"
+                        value={resultCategory}
+                        onChange={(e) => setResultCategory(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-800 focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+                  </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                    Parameter / Test
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Result Value *</label>
+                      <input
+                        type="text"
+                        value={resultValue}
+                        onChange={(e) => setResultValue(e.target.value)}
+                        placeholder="e.g. 13.8"
+                        required
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-800 focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Unit</label>
+                      <input
+                        type="text"
+                        value={resultUnit}
+                        onChange={(e) => setResultUnit(e.target.value)}
+                        placeholder="g/dL"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-800 focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Ref. Range</label>
+                      <input
+                        type="text"
+                        value={resultRef}
+                        onChange={(e) => setResultRef(e.target.value)}
+                        placeholder="12.0 - 16.0"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-800 focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-center gap-2 font-semibold text-rose-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={resultAbnormal}
+                      onChange={(e) => setResultAbnormal(e.target.checked)}
+                      className="rounded border-slate-300 text-rose-600"
+                    />
+                    Flag as Abnormal / Critical Finding
                   </label>
-                  <input
-                    type="text"
-                    defaultValue="Hemoglobin (Hb)"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                    Measured Value
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. 14.2 g/dL"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium"
-                  />
-                </div>
-              </div>
 
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Status Flag
-                </label>
-                <div className="flex gap-2">
-                  <span className="px-3 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-700 font-bold cursor-pointer">
-                    Normal
-                  </span>
-                  <span className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-600 font-medium cursor-pointer">
-                    Abnormal High
-                  </span>
-                  <span className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-600 font-medium cursor-pointer">
-                    Critical Value
-                  </span>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Bench Observation / Notes</label>
+                    <textarea
+                      rows={2}
+                      value={resultNotes}
+                      onChange={(e) => setResultNotes(e.target.value)}
+                      placeholder="Optional quality control or morphological observations..."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-800 focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </>
+              )}
+
+              {resultError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                  {resultError}
                 </div>
-              </div>
+              )}
 
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Pathologist Notes
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="Notes or clinical observations..."
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-medium"
-                />
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setResultModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                {actionableForResult.length > 0 && (
+                  <button
+                    type="submit"
+                    disabled={submittingResult}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold cursor-pointer"
+                  >
+                    {submittingResult ? 'Saving...' : 'Save Result'}
+                  </button>
+                )}
               </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                onClick={() => setEnterResultModalOpen(false)}
-                className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  alert('Test result saved successfully!');
-                  setEnterResultModalOpen(false);
-                  onNavigateTab?.('results');
-                }}
-                className="px-4 py-2 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-xl transition shadow-md shadow-blue-500/20 cursor-pointer"
-              >
-                Save &amp; Verify
-              </button>
-            </div>
+            </form>
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }
 

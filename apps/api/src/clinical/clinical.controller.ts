@@ -40,7 +40,9 @@ import type {
   UpdateNursingTaskRequest,
   LabOrderDTO,
   CreateLabOrderRequest,
+  UpdateLabOrderRequest,
   RecordLabResultRequest,
+  UpdateLabResultRequest,
   CollectSampleRequest,
 } from '@mcms/contracts';
 
@@ -300,6 +302,18 @@ export class ClinicalController {
     return this.labsService.createLabOrder(body, ctx, user);
   }
 
+  @Patch('lab-orders/:id')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionSlug.LABS_PROCESS)
+  async updateLabOrder(
+    @Param('id') id: string,
+    @Body() body: UpdateLabOrderRequest,
+    @TenantCtx() ctx: TenantContext,
+    @CurrentUser() user: AuthenticatedUserEntity,
+  ): Promise<LabOrderDTO> {
+    return this.labsService.updateLabOrder(id, body, ctx, user);
+  }
+
   @Post('lab-orders/:id/samples/:sampleId/collect')
   @HttpCode(HttpStatus.OK)
   @RequirePermissions(PermissionSlug.LABS_COLLECT)
@@ -311,6 +325,18 @@ export class ClinicalController {
     @CurrentUser() user: AuthenticatedUserEntity,
   ): Promise<LabOrderDTO> {
     return this.labsService.collectSample(id, sampleId, body, ctx, user);
+  }
+
+  @Post('lab-orders/:id/samples/:sampleId/receive')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionSlug.LABS_PROCESS)
+  async receiveSample(
+    @Param('id') id: string,
+    @Param('sampleId') sampleId: string,
+    @TenantCtx() ctx: TenantContext,
+    @CurrentUser() user: AuthenticatedUserEntity,
+  ): Promise<LabOrderDTO> {
+    return this.labsService.receiveSample(id, sampleId, ctx, user);
   }
 
   @Post('lab-orders/:id/results')
@@ -325,6 +351,19 @@ export class ClinicalController {
     return this.labsService.recordResult(id, body, ctx, user);
   }
 
+  @Patch('lab-orders/:id/results/:resultId')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionSlug.LABS_PROCESS)
+  async updateResult(
+    @Param('id') id: string,
+    @Param('resultId') resultId: string,
+    @Body() body: UpdateLabResultRequest,
+    @TenantCtx() ctx: TenantContext,
+    @CurrentUser() user: AuthenticatedUserEntity,
+  ): Promise<LabOrderDTO> {
+    return this.labsService.updateResult(id, resultId, body, ctx, user);
+  }
+
   @Patch('lab-orders/:id/results/:resultId/verify')
   @HttpCode(HttpStatus.OK)
   @RequirePermissions(PermissionSlug.LABS_VERIFY)
@@ -335,5 +374,16 @@ export class ClinicalController {
     @CurrentUser() user: AuthenticatedUserEntity,
   ): Promise<LabOrderDTO> {
     return this.labsService.verifyResult(id, resultId, ctx, user);
+  }
+
+  @Post('lab-orders/:id/verify')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionSlug.LABS_VERIFY)
+  async verifyOrderResults(
+    @Param('id') id: string,
+    @TenantCtx() ctx: TenantContext,
+    @CurrentUser() user: AuthenticatedUserEntity,
+  ): Promise<LabOrderDTO> {
+    return this.labsService.verifyOrderResults(id, ctx, user);
   }
 }

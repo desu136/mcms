@@ -1039,7 +1039,7 @@ export default function DoctorMedicalRecordsPage() {
                         Ordered: {lab.orderedAt.split('T')[0]} • Status: {lab.status}
                       </p>
                       <p className="text-[11px] font-semibold text-slate-700 mt-1 truncate">
-                        {lab.results?.[0]?.testName || lab.samples?.[0]?.sampleType || 'Diagnostic Panel'}
+                        {lab.results?.[0]?.testName || lab.requestedTests?.[0]?.testName || lab.samples?.[0]?.sampleType || 'Diagnostic Panel'}
                       </p>
                     </div>
                   </div>

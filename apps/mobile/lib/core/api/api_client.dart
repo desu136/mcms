@@ -404,6 +404,30 @@ class MobileApiClient {
     throw Exception('Failed to create lab order: ${response.statusCode}');
   }
 
+  Future<Map<String, dynamic>> getLabOrderById(String id) async {
+    final response = await _client.get(
+      ApiEndpoints.labOrderById(id),
+      headers: _buildHeaders(),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception(_extractError(response, 'Failed to fetch lab order'));
+  }
+
+  Future<Map<String, dynamic>> updateLabOrder(
+      String id, Map<String, dynamic> data) async {
+    final response = await _client.patch(
+      ApiEndpoints.labOrderById(id),
+      headers: _buildHeaders(),
+      body: jsonEncode(data),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception(_extractError(response, 'Failed to update lab order'));
+  }
+
   Future<Map<String, dynamic>> collectLabSample(
       String orderId, String sampleId, Map<String, dynamic> data) async {
     final response = await _client.post(
@@ -414,7 +438,84 @@ class MobileApiClient {
     if (response.statusCode == 200 || response.statusCode == 201) {
       return jsonDecode(response.body) as Map<String, dynamic>;
     }
-    throw Exception('Failed to collect lab sample: ${response.statusCode}');
+    throw Exception(_extractError(response, 'Failed to collect lab sample'));
+  }
+
+  Future<Map<String, dynamic>> receiveLabSample(
+      String orderId, String sampleId,
+      [Map<String, dynamic>? data]) async {
+    final response = await _client.post(
+      ApiEndpoints.receiveSample(orderId, sampleId),
+      headers: _buildHeaders(),
+      body: jsonEncode(data ?? const <String, dynamic>{}),
+    );
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception(_extractError(response, 'Failed to receive sample in lab'));
+  }
+
+  Future<Map<String, dynamic>> recordLabResult(
+      String orderId, Map<String, dynamic> data) async {
+    final response = await _client.post(
+      ApiEndpoints.labOrderResults(orderId),
+      headers: _buildHeaders(),
+      body: jsonEncode(data),
+    );
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception(_extractError(response, 'Failed to record lab result'));
+  }
+
+  Future<Map<String, dynamic>> updateLabResult(
+      String orderId, String resultId, Map<String, dynamic> data) async {
+    final response = await _client.patch(
+      ApiEndpoints.labResultById(orderId, resultId),
+      headers: _buildHeaders(),
+      body: jsonEncode(data),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception(_extractError(response, 'Failed to update lab result'));
+  }
+
+  Future<Map<String, dynamic>> verifyLabResult(
+      String orderId, String resultId) async {
+    final response = await _client.patch(
+      ApiEndpoints.verifyLabResult(orderId, resultId),
+      headers: _buildHeaders(),
+      body: jsonEncode(const <String, dynamic>{}),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception(_extractError(response, 'Failed to verify lab result'));
+  }
+
+  Future<Map<String, dynamic>> verifyAllLabResults(String orderId) async {
+    final response = await _client.post(
+      ApiEndpoints.verifyLabOrder(orderId),
+      headers: _buildHeaders(),
+      body: jsonEncode(const <String, dynamic>{}),
+    );
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception(_extractError(response, 'Failed to verify and release order'));
+  }
+
+  String _extractError(http.Response response, String fallback) {
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) {
+        final msg = decoded['message'];
+        if (msg is String && msg.isNotEmpty) return msg;
+        if (msg is List && msg.isNotEmpty) return msg.join(', ');
+      }
+    } catch (_) {}
+    return '$fallback (${response.statusCode})';
   }
 
   // ─── Admissions ────────────────────────────────────────────────────────────
