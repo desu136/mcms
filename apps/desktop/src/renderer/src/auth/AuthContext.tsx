@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import { API_BASE } from '../api/client';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -41,11 +42,6 @@ interface AuthContextValue {
 const KEY_USER = 'mcms_desktop_user';
 const KEY_REFRESH = 'mcms_desktop_refresh';
 const KEY_ACCESS = 'mcms_desktop_access';
-
-const API_BASE = (
-  (typeof process !== 'undefined' && (process as any).env?.DESKTOP_API_URL) ||
-  'http://localhost:3001'
-).replace(/\/+$/, '') + '/api/v1';
 
 // ─── Context ──────────────────────────────────────────────────────────────────
 

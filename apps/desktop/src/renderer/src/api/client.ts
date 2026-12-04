@@ -1,5 +1,6 @@
 const rawApiUrl =
-  (typeof process !== 'undefined' && (process as any).env?.DESKTOP_API_URL) ||
+  import.meta.env?.DESKTOP_API_URL ||
+  import.meta.env?.VITE_API_URL ||
   'http://localhost:3001';
 const sanitizedApiUrl = rawApiUrl.replace(/\/+$/, '');
 export const API_BASE = sanitizedApiUrl.endsWith('/api/v1')

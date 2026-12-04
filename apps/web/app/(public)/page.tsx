@@ -2,6 +2,11 @@ import React from 'react';
 import Link from 'next/link';
 
 export default function PublicLandingPage() {
+  const rawApiUrl = (process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001').replace(/\/+$/, '');
+  const healthUrl = rawApiUrl.endsWith('/api/v1')
+    ? `${rawApiUrl}/health`
+    : `${rawApiUrl}/api/v1/health`;
+
   return (
     <div className="relative isolate px-6 pt-14 lg:px-8">
       <div className="mx-auto max-w-3xl py-24 sm:py-32 text-center">
@@ -26,7 +31,7 @@ export default function PublicLandingPage() {
             Enter Staff Portal &rarr;
           </Link>
           <a
-            href="http://localhost:3001/api/v1/health"
+            href={healthUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="text-sm font-semibold leading-6 text-slate-900 hover:text-blue-600 transition"

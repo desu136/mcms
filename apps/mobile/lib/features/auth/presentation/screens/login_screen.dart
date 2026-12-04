@@ -406,35 +406,43 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                   controller: _serverUrlCtrl,
                                   style: const TextStyle(
                                       color: Color(0xFFF8FAFC), fontSize: 12),
-                                  decoration: const InputDecoration(
-                                    labelText: 'API Base URL',
-                                    labelStyle: TextStyle(
-                                        color: Color(0xFF94A3B8), fontSize: 12),
-                                    hintText: 'http://127.0.0.1:3001/api/v1',
-                                    border: OutlineInputBorder(),
-                                    isDense: true,
+                                    decoration: const InputDecoration(
+                                      labelText: 'API Base URL',
+                                      labelStyle: TextStyle(
+                                          color: Color(0xFF94A3B8), fontSize: 12),
+                                      hintText:
+                                          'https://mcms-op2b.onrender.com/api/v1',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 8,
-                                  children: [
-                                    ActionChip(
-                                      label: const Text('USB (127.0.0.1)',
-                                          style: TextStyle(fontSize: 11)),
-                                      onPressed: () => setState(() =>
-                                          _serverUrlCtrl.text =
-                                              'http://127.0.0.1:3001/api/v1'),
-                                    ),
-                                    ActionChip(
-                                      label: const Text('Wi-Fi (192.168.137.138)',
-                                          style: TextStyle(fontSize: 11)),
-                                      onPressed: () => setState(() =>
-                                          _serverUrlCtrl.text =
-                                              'http://192.168.137.138:3001/api/v1'),
-                                    ),
-                                  ],
-                                ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 8,
+                                    children: [
+                                      ActionChip(
+                                        label: const Text('Cloud (Render)',
+                                            style: TextStyle(fontSize: 11)),
+                                        onPressed: () => setState(() =>
+                                            _serverUrlCtrl.text =
+                                                'https://mcms-op2b.onrender.com/api/v1'),
+                                      ),
+                                      ActionChip(
+                                        label: const Text('USB (127.0.0.1)',
+                                            style: TextStyle(fontSize: 11)),
+                                        onPressed: () => setState(() =>
+                                            _serverUrlCtrl.text =
+                                                'http://127.0.0.1:3001/api/v1'),
+                                      ),
+                                      ActionChip(
+                                        label: const Text('Wi-Fi (192.168.137.138)',
+                                            style: TextStyle(fontSize: 11)),
+                                        onPressed: () => setState(() =>
+                                            _serverUrlCtrl.text =
+                                                'http://192.168.137.138:3001/api/v1'),
+                                      ),
+                                    ],
+                                  ),
                                 const SizedBox(height: 8),
                                 ElevatedButton(
                                   onPressed: () async {

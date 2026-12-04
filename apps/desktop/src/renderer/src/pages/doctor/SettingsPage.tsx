@@ -11,6 +11,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { DoctorPageShell } from '../../components/doctor/DoctorPageShell';
+import { API_BASE } from '../../api/client';
 
 export interface SettingsPageProps {
   appVersion?: string;
@@ -103,7 +104,7 @@ export function SettingsPage({ appVersion = '0.0.1', pendingSyncOps = 0 }: Setti
               {
                 icon: Server,
                 label: 'Backend Authority Server',
-                val: 'http://localhost:3001/api/v1 (PostgreSQL & Prisma)',
+                val: `${API_BASE} (PostgreSQL & Prisma)`,
                 status: 'Connected',
                 color: 'bg-emerald-50 text-emerald-600 border-emerald-200',
               },
